@@ -56,7 +56,11 @@ export function Header() {
               </div>
               <div className="flex flex-col text-left leading-none">
                 <span className="font-bold text-[11px] capitalize">{user.name.split(' ')[0]}</span>
-                <span className="text-[9px] text-gray-500 font-normal">{user.role === 'CASHIER' ? 'Operador(a)' : 'Gestão'}</span>
+                <span className="text-[9px] text-gray-500 font-normal">
+                  {user.role === 'CASHIER'
+                    ? `Operador(a)${user.market?.name ? ` · ${user.market.name}` : ''}`
+                    : 'Gestão'}
+                </span>
               </div>
             </div>
           )}

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Package, CheckCircle2, Clock, Hourglass, Route, Circle, Loader2, WifiOff, AlertTriangle, Users, UserPlus, X, Trash2, Shield, Calendar, Search, MapPin, ChevronRight } from 'lucide-react';
+import { Package, CheckCircle2, Clock, Hourglass, Route, Circle, Loader2, WifiOff, AlertTriangle, Users, UserPlus, X, Trash2, Shield, Calendar, Search, MapPin, ChevronRight, Store, Pencil, Crosshair, User, Sprout } from 'lucide-react';
 import { DeliveryMap } from '../../components/ui/DeliveryMap';
 import { PaymentChips } from '../../components/ui/PaymentBadges';
 import { formatBRL } from '../../utils/money';
+import { MarketBadge } from '../../components/ui/MarketBadge';
+import { getRoleLabel } from '../../utils/auth';
 
 export interface DashboardDelivery {
   id: string; status: string; createdAt: string; startedAt: string | null; finishedAt: string | null;
@@ -15,10 +17,12 @@ export interface DashboardDelivery {
   isPaid?: boolean; amount?: number | null; paymentMethod?: string; changeFor?: number | null;
   boxCount?: number; description?: string | null;
   tripId?: string | null; cancelReason?: string | null;
+  marketId?: string | null; market?: { id: string; name: string } | null;
 }
 
 export interface DashboardTrip {
   id: string; driverId: string; leftAt: string; returnedAt: string | null; estimated: boolean;
+  marketId?: string | null;
 }
 
 export interface TripView {
@@ -34,8 +38,68 @@ export interface HistoryFilters {
 export interface DashboardDriver {
   id: string; name: string; status: 'EM_ROTA' | 'VOLTANDO' | 'NO_MERCADO' | 'INDEFINIDO'; queuedCount?: number; openTripLeftAt?: string | null; connectionStatus: 'ONLINE' | 'SINAL_PERDIDO' | 'DESCONECTADO';
   currentDelivery: DashboardDelivery | null;
+  currentMarket?: { id: string; name: string | null } | null;
   lastLocation: { latitude: number; longitude: number; at: string | null; } | null;
 }
+
+export interface Market {
+  id: string; name: string; address: string | null; latitude: number; longitude: number;
+  radiusMeters: number; active: boolean;
+  _count?: { users: number; customers: number; deliveries: number };
+}
+
+interface AdminUser {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  marketId?: string | null;
+  market?: { id: string; name: string } | null;
+}
+
+interface AdminCustomer {
+  id: string;
+  name: string;
+  phone?: string | null;
+  street?: string | null;
+  number?: string | null;
+  neighborhood?: string | null;
+  reference?: string | null;
+  isRural?: boolean;
+  marketId?: string | null;
+  market?: { id: string; name: string } | null;
+  _count?: { deliveries?: number };
+}
+
+interface MarketForm {
+  name: string; address: string; latitude: string; longitude: string; radiusMeters: string;
+}
+
+interface CustomerEditForm {
+  name: string;
+  phone: string;
+  neighborhood: string;
+  street: string;
+  number: string;
+  reference: string;
+  isRural: boolean;
+  marketId: string;
+}
+
+const emptyMarketForm = (): MarketForm => ({ name: '', address: '', latitude: '', longitude: '', radiusMeters: '50' });
+const emptyUserForm = () => ({ name: '', email: '', password: '', role: 'MOTORISTA', marketId: '' });
+const emptyCustomerEditForm = (): CustomerEditForm => ({
+  name: '',
+  phone: '',
+  neighborhood: '',
+  street: '',
+  number: '',
+  reference: '',
+  isRural: false,
+  marketId: '',
+});
+
+const MARKET_KEY = '@PrecoBom:adminMarket';
 
 interface DashboardData {
   metrics: { totalToday: number; completed: number; pending: number; canceled?: number; avgIdleTime: number; avgRouteTime: number; };
@@ -97,6 +161,18 @@ const defaultHistoryFilters = (): HistoryFilters => {
   return { startDate: toInputDate(start), endDate: toInputDate(end), driver: 'ALL', status: 'ALL', search: '' };
 };
 
+const roleToFormValue = (role: string) => {
+  if (role === 'CASHIER' || role === 'CAIXA') return 'CAIXA';
+  if (role === 'DRIVER' || role === 'MOTORISTA') return 'MOTORISTA';
+  return 'ADMIN';
+};
+
+const normalizeUserRole = (role: string) => {
+  if (role === 'CASHIER' || role === 'CAIXA') return 'CASHIER';
+  if (role === 'DRIVER' || role === 'MOTORISTA') return 'DRIVER';
+  return 'ADMIN';
+};
+
 interface AdminLocationState {
   openHistory?: boolean;
   filters?: HistoryFilters;
@@ -114,9 +190,28 @@ export function Admin() {
 
   const [showUserModal, setShowUserModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(Boolean(restoredState.current?.openHistory));
+  const [showCustomerModal, setShowCustomerModal] = useState(false);
 
-  const [usersList, setUsersList] = useState<any[]>([]);
-  const [newUser, setNewUser] = useState({ name: '', email: '', password: '', role: 'MOTORISTA' });
+  const [usersList, setUsersList] = useState<AdminUser[]>([]);
+  const [newUser, setNewUser] = useState(emptyUserForm());
+  const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [userFilters, setUserFilters] = useState({ search: '', role: 'ALL', marketId: 'ALL' });
+
+  const [customersList, setCustomersList] = useState<AdminCustomer[]>([]);
+  const [loadingCustomers, setLoadingCustomers] = useState(false);
+  const [deletingCustomerId, setDeletingCustomerId] = useState<string | null>(null);
+  const [editingCustomer, setEditingCustomer] = useState<AdminCustomer | null>(null);
+  const [customerEditForm, setCustomerEditForm] = useState<CustomerEditForm>(emptyCustomerEditForm());
+  const [savingCustomer, setSavingCustomer] = useState(false);
+  const [customerFilters, setCustomerFilters] = useState({ search: '', marketId: 'ALL', type: 'ALL' });
+
+  const [markets, setMarkets] = useState<Market[]>([]);
+  const [selectedMarket, setSelectedMarket] = useState<string>(() => localStorage.getItem(MARKET_KEY) || 'ALL');
+  const [showMarketModal, setShowMarketModal] = useState(false);
+  const [marketForm, setMarketForm] = useState<MarketForm>(emptyMarketForm());
+  const [editingMarketId, setEditingMarketId] = useState<string | null>(null);
+  const [loadingMarket, setLoadingMarket] = useState(false);
+  const [locating, setLocating] = useState(false);
   const [loadingUser, setLoadingUser] = useState(false);
 
   const [historyData, setHistoryData] = useState<DashboardDelivery[]>([]);
@@ -132,7 +227,7 @@ export function Admin() {
   useEffect(() => {
     async function fetchDashboard() {
       try {
-        const response = await axios.get(`${API_URL}/admin/dashboard`);
+        const response = await axios.get(`${API_URL}/admin/dashboard`, { params: { marketId: selectedMarket } });
         setData(response.data);
       } catch (error) {} finally { setLoading(false); }
     }
@@ -141,12 +236,12 @@ export function Admin() {
     const clock = setInterval(() => setNow(Date.now()), 15000);
 
     return () => { clearInterval(interval); clearInterval(clock); };
-  }, [API_URL]);
+  }, [API_URL, selectedMarket]);
 
   useEffect(() => {
     async function fetchUnassigned() {
       try {
-        const response = await axios.get(`${API_URL}/deliveries`);
+        const response = await axios.get(`${API_URL}/deliveries`, { params: { marketId: selectedMarket } });
         const list: DashboardDelivery[] = Array.isArray(response.data) ? response.data : [];
         setUnassigned(
           list
@@ -158,39 +253,304 @@ export function Admin() {
     fetchUnassigned();
     const interval = setInterval(fetchUnassigned, 5000);
     return () => clearInterval(interval);
+  }, [API_URL, selectedMarket]);
+
+  const fetchMarkets = useCallback(async () => {
+    try {
+      const response = await axios.get(`${API_URL}/markets`);
+      setMarkets(Array.isArray(response.data) ? response.data : []);
+    } catch (error) {
+      console.error('Erro ao buscar mercados:', error);
+    }
   }, [API_URL]);
+
+  useEffect(() => { fetchMarkets(); }, [fetchMarkets]);
+
+  useEffect(() => {
+    if (markets.length > 0 && selectedMarket !== 'ALL' && !markets.some(m => m.id === selectedMarket)) {
+      setSelectedMarket('ALL');
+      localStorage.setItem(MARKET_KEY, 'ALL');
+    }
+  }, [markets, selectedMarket]);
+
+  const handleSelectMarket = (value: string) => {
+    setSelectedMarket(value);
+    localStorage.setItem(MARKET_KEY, value);
+    setSelectedDeliveryId(null);
+  };
+
+  const showMarketTags = markets.length > 1 && selectedMarket === 'ALL';
+  const activeMarkets = markets.filter(m => m.active);
+
+  const openMarketModal = () => {
+    setEditingMarketId(null);
+    setMarketForm(emptyMarketForm());
+    setShowMarketModal(true);
+    fetchMarkets();
+  };
+
+  const startEditMarket = (m: Market) => {
+    setEditingMarketId(m.id);
+    setMarketForm({
+      name: m.name, address: m.address ?? '', latitude: String(m.latitude), longitude: String(m.longitude),
+      radiusMeters: String(m.radiusMeters),
+    });
+  };
+
+  const cancelEditMarket = () => {
+    setEditingMarketId(null);
+    setMarketForm(emptyMarketForm());
+  };
+
+  const useMyLocation = () => {
+    if (!navigator.geolocation) { alert('Este navegador não consegue obter a localização.'); return; }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      pos => {
+        setMarketForm(f => ({ ...f, latitude: pos.coords.latitude.toFixed(6), longitude: pos.coords.longitude.toFixed(6) }));
+        setLocating(false);
+      },
+      () => { alert('Não foi possível pegar a localização. Digite a latitude e a longitude.'); setLocating(false); },
+      { enableHighAccuracy: true, timeout: 15000 }
+    );
+  };
+
+  const handleSaveMarket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoadingMarket(true);
+    const num = (v: string) => Number(v.trim().replace(',', '.'));
+    const payload = {
+      name: marketForm.name.trim(),
+      address: marketForm.address.trim(),
+      latitude: num(marketForm.latitude),
+      longitude: num(marketForm.longitude),
+      radiusMeters: num(marketForm.radiusMeters),
+    };
+    try {
+      if (editingMarketId) await axios.put(`${API_URL}/markets/${editingMarketId}`, payload);
+      else await axios.post(`${API_URL}/markets`, payload);
+      cancelEditMarket();
+      fetchMarkets();
+    } catch (error: any) {
+      alert(error.response?.data?.error || 'Erro ao salvar o mercado.');
+    } finally {
+      setLoadingMarket(false);
+    }
+  };
+
+  const handleToggleMarket = async (m: Market) => {
+    if (m.active && !window.confirm(`Desativar "${m.name}"? Os caixas deste mercado não conseguirão mais entrar.`)) return;
+    try {
+      await axios.put(`${API_URL}/markets/${m.id}`, { active: !m.active });
+      fetchMarkets();
+    } catch (error: any) {
+      alert(error.response?.data?.error || 'Erro ao atualizar o mercado.');
+    }
+  };
+
+  const handleDeleteMarket = async (m: Market) => {
+    if (!window.confirm(`Excluir o mercado "${m.name}"? Esta ação não pode ser desfeita.`)) return;
+    try {
+      await axios.delete(`${API_URL}/markets/${m.id}`);
+      fetchMarkets();
+    } catch (error: any) {
+      alert(error.response?.data?.error || 'Erro ao excluir o mercado.');
+    }
+  };
 
   const fetchUsers = async () => {
     try {
       const response = await axios.get(`${API_URL}/users`);
-      setUsersList(response.data);
+      setUsersList(Array.isArray(response.data) ? response.data : []);
     } catch (error) {
       console.error('Erro ao buscar usuários:', error);
     }
   };
 
-  const handleRegisterUser = async (e: React.FormEvent) => {
+  const openUserModal = () => {
+    setEditingUserId(null);
+    setNewUser(emptyUserForm());
+    setUserFilters({ search: '', role: 'ALL', marketId: selectedMarket });
+    setShowUserModal(true);
+    fetchUsers();
+  };
+
+  const startEditUser = (u: AdminUser) => {
+    setEditingUserId(u.id);
+    setNewUser({
+      name: u.name,
+      email: u.email,
+      password: '',
+      role: roleToFormValue(u.role),
+      marketId: u.marketId ?? u.market?.id ?? '',
+    });
+  };
+
+  const cancelEditUser = () => {
+    setEditingUserId(null);
+    setNewUser(emptyUserForm());
+  };
+
+  const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (newUser.role === 'CAIXA' && !newUser.marketId) {
+      alert('Escolha o mercado do caixa.');
+      return;
+    }
     setLoadingUser(true);
     try {
-      await axios.post(`${API_URL}/users`, newUser);
-      setNewUser({ name: '', email: '', password: '', role: 'MOTORISTA' });
-      fetchUsers();
-      alert('Usuário cadastrado com sucesso!');
+      if (editingUserId) {
+        const payload: Record<string, unknown> = {
+          name: newUser.name.trim(),
+          email: newUser.email.trim(),
+          role: newUser.role,
+          marketId: newUser.role === 'CAIXA' ? newUser.marketId : null,
+        };
+        if (newUser.password.trim() !== '') {
+          payload.password = newUser.password;
+        }
+        await axios.put(`${API_URL}/users/${editingUserId}`, payload);
+        cancelEditUser();
+        fetchUsers();
+        alert('Usuário atualizado com sucesso!');
+      } else {
+        await axios.post(`${API_URL}/users`, {
+          ...newUser,
+          name: newUser.name.trim(),
+          email: newUser.email.trim(),
+          marketId: newUser.role === 'CAIXA' ? newUser.marketId : undefined,
+        });
+        setNewUser(emptyUserForm());
+        fetchUsers();
+        alert('Usuário cadastrado com sucesso!');
+      }
     } catch (error: any) {
-      alert(error.response?.data?.error || 'Erro ao cadastrar usuário.');
+      alert(error.response?.data?.error || (editingUserId ? 'Erro ao atualizar usuário.' : 'Erro ao cadastrar usuário.'));
     } finally {
       setLoadingUser(false);
     }
+  };
+
+  const handleChangeRole = (role: string) => {
+    const defaultMarket =
+      selectedMarket !== 'ALL' && activeMarkets.some(m => m.id === selectedMarket)
+        ? selectedMarket
+        : activeMarkets[0]?.id ?? '';
+    setNewUser(u => ({ ...u, role, marketId: role === 'CAIXA' ? (u.marketId || defaultMarket) : '' }));
   };
 
   const handleDeleteUser = async (id: string) => {
     if (!window.confirm('Tem certeza que deseja excluir este usuário? Esta ação não pode ser desfeita.')) return;
     try {
       await axios.delete(`${API_URL}/users/${id}`);
+      if (editingUserId === id) cancelEditUser();
       fetchUsers();
+    } catch (error: any) {
+      alert(error.response?.data?.error || 'Erro ao excluir usuário.');
+    }
+  };
+
+  const fetchCustomers = useCallback(async () => {
+    setLoadingCustomers(true);
+    try {
+      const response = await axios.get(`${API_URL}/customers`, { params: { marketId: 'ALL' } });
+      setCustomersList(Array.isArray(response.data) ? response.data : []);
     } catch (error) {
-      alert('Erro ao excluir usuário.');
+      console.error('Erro ao buscar clientes:', error);
+    } finally {
+      setLoadingCustomers(false);
+    }
+  }, [API_URL]);
+
+  const openCustomerModal = () => {
+    setEditingCustomer(null);
+    setCustomerEditForm(emptyCustomerEditForm());
+    setCustomerFilters({ search: '', marketId: selectedMarket, type: 'ALL' });
+    setShowCustomerModal(true);
+    fetchCustomers();
+  };
+
+  const startEditCustomer = (c: AdminCustomer) => {
+    setEditingCustomer(c);
+    setCustomerEditForm({
+      name: c.name ?? '',
+      phone: c.phone ?? '',
+      neighborhood: c.neighborhood ?? '',
+      street: c.street ?? '',
+      number: c.number ?? '',
+      reference: c.reference ?? '',
+      isRural: Boolean(c.isRural),
+      marketId: c.marketId ?? c.market?.id ?? '',
+    });
+  };
+
+  const cancelEditCustomer = () => {
+    if (savingCustomer) return;
+    setEditingCustomer(null);
+    setCustomerEditForm(emptyCustomerEditForm());
+  };
+
+  const handleSaveCustomer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCustomer) return;
+
+    const name = customerEditForm.name.trim();
+    const neighborhood = customerEditForm.neighborhood.trim();
+    const street = customerEditForm.street.trim();
+    const number = customerEditForm.number.trim();
+
+    if (!name) {
+      alert('Informe o nome do cliente.');
+      return;
+    }
+    if (!neighborhood) {
+      alert('Informe o bairro do cliente.');
+      return;
+    }
+    if (!customerEditForm.isRural && (!street || !number)) {
+      alert('Informe a rua e o número (ou marque como sítio / zona rural).');
+      return;
+    }
+
+    setSavingCustomer(true);
+    try {
+      await axios.put(`${API_URL}/customers/${editingCustomer.id}`, {
+        name,
+        phone: customerEditForm.phone.trim() || null,
+        neighborhood,
+        street: street || null,
+        number: number || null,
+        reference: customerEditForm.reference.trim() || null,
+        isRural: customerEditForm.isRural,
+        marketId: customerEditForm.marketId || null,
+      });
+      setEditingCustomer(null);
+      setCustomerEditForm(emptyCustomerEditForm());
+      fetchCustomers();
+      fetchMarkets();
+      alert('Cliente atualizado com sucesso!');
+    } catch (error: any) {
+      alert(error.response?.data?.error || 'Erro ao atualizar cliente.');
+    } finally {
+      setSavingCustomer(false);
+    }
+  };
+
+  const handleDeleteCustomer = async (c: AdminCustomer) => {
+    if (!window.confirm(`Excluir o cliente "${c.name}"? Esta ação não pode ser desfeita.`)) return;
+    setDeletingCustomerId(c.id);
+    try {
+      await axios.delete(`${API_URL}/customers/${c.id}`);
+      if (editingCustomer?.id === c.id) {
+        setEditingCustomer(null);
+        setCustomerEditForm(emptyCustomerEditForm());
+      }
+      fetchCustomers();
+      fetchMarkets();
+    } catch (error: any) {
+      alert(error.response?.data?.error || 'Não foi possível excluir este cliente. Verifique se ele possui entregas vinculadas.');
+    } finally {
+      setDeletingCustomerId(null);
     }
   };
 
@@ -198,7 +558,7 @@ export function Admin() {
     setLoadingHistory(true);
     try {
       const response = await axios.get(`${API_URL}/admin/history`, {
-        params: { startDate: source.startDate, endDate: source.endDate, status: 'ALL' }
+        params: { startDate: source.startDate, endDate: source.endDate, status: 'ALL', marketId: selectedMarket }
       });
       setHistoryData(response.data);
     } catch {
@@ -206,7 +566,7 @@ export function Admin() {
     } finally {
       setLoadingHistory(false);
     }
-  }, [API_URL]);
+  }, [API_URL, selectedMarket]);
 
   const fetchHistory = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -227,8 +587,6 @@ export function Admin() {
   const goToDetails = (deliveryId: string, fromHistory = false) =>
     navigate(`/admin/entrega/${deliveryId}`, fromHistory ? { state: { from: 'history', filters } } : undefined);
 
-  // Viagem = uma saída do motorista (do raio do mercado até a volta), registrada pelo servidor.
-  // Entrega atribuída enquanto ele já está na rua entra na viagem atual (recebe a saída dele).
   const getTripsByDriver = (): Record<string, TripView[]> => {
     if (!data) return {};
     const allTrips = data.trips ?? [];
@@ -260,10 +618,8 @@ export function Admin() {
         });
       });
 
-      // Entregas sem saída registrada
       const orphans = deliveries.filter(d => !d.tripId);
 
-      // iniciadas, mas sem GPS de saída (dados antigos / celular sem sinal): agrupa por horário, valor estimado
       const legacy = orphans.filter(d => d.startedAt).sort((a, b) => sortKey(a) - sortKey(b));
       let group: DashboardDelivery[] = [];
       const flush = () => {
@@ -290,7 +646,6 @@ export function Admin() {
       views.sort((a, b) => new Date(a.dataReferencia).getTime() - new Date(b.dataReferencia).getTime());
       const numbered: TripView[] = views.map((v, index) => ({ ...v, numero: index + 1 }));
 
-      // ainda no mercado, esperando sair
       const waiting = orphans.filter(d => !d.startedAt).sort((a, b) => sortKey(a) - sortKey(b));
       if (waiting.length > 0) {
         numbered.push({
@@ -326,13 +681,57 @@ export function Admin() {
   const filteredHistory = historyData.filter(h => {
     const matchesSearch =
       h.customer.name.toLowerCase().includes(searchTerm) ||
-      h.driver?.name.toLowerCase().includes(searchTerm) ||
-      h.customer.neighborhood?.toLowerCase().includes(searchTerm);
+      (h.driver?.name.toLowerCase().includes(searchTerm) ?? false) ||
+      (h.customer.neighborhood?.toLowerCase().includes(searchTerm) ?? false) ||
+      (h.market?.name?.toLowerCase().includes(searchTerm) ?? false);
     const matchesDriver =
       filters.driver === 'ALL' ||
       (filters.driver === 'NONE' ? !h.driver : h.driver?.id === filters.driver);
     const matchesStatus = filters.status === 'ALL' || h.status === filters.status;
     return matchesSearch && matchesDriver && matchesStatus;
+  });
+
+  const userSearchTerm = userFilters.search.trim().toLowerCase();
+  const filteredUsers = usersList.filter(u => {
+    const userRole = normalizeUserRole(u.role);
+    const userMarketId = u.marketId ?? u.market?.id ?? null;
+
+    const matchesSearch =
+      !userSearchTerm ||
+      u.name.toLowerCase().includes(userSearchTerm) ||
+      u.email.toLowerCase().includes(userSearchTerm) ||
+      (u.market?.name?.toLowerCase().includes(userSearchTerm) ?? false);
+
+    const matchesRole = userFilters.role === 'ALL' || userRole === userFilters.role;
+
+    const matchesMarket =
+      userFilters.marketId === 'ALL' ||
+      (userFilters.marketId === 'NONE' ? !userMarketId : userMarketId === userFilters.marketId);
+
+    return matchesSearch && matchesRole && matchesMarket;
+  });
+
+  const customerSearchTerm = customerFilters.search.trim().toLowerCase();
+  const filteredCustomers = customersList.filter(c => {
+    const customerMarketId = c.marketId ?? c.market?.id ?? null;
+
+    const matchesSearch =
+      !customerSearchTerm ||
+      c.name.toLowerCase().includes(customerSearchTerm) ||
+      (c.phone?.toLowerCase().includes(customerSearchTerm) ?? false) ||
+      (c.neighborhood?.toLowerCase().includes(customerSearchTerm) ?? false) ||
+      (c.street?.toLowerCase().includes(customerSearchTerm) ?? false) ||
+      (c.market?.name?.toLowerCase().includes(customerSearchTerm) ?? false);
+
+    const matchesMarket =
+      customerFilters.marketId === 'ALL' ||
+      (customerFilters.marketId === 'NONE' ? !customerMarketId : customerMarketId === customerFilters.marketId);
+
+    const matchesType =
+      customerFilters.type === 'ALL' ||
+      (customerFilters.type === 'RURAL' ? Boolean(c.isRural) : !c.isRural);
+
+    return matchesSearch && matchesMarket && matchesType;
   });
 
   const historyDriverNames: Record<string, string> = {};
@@ -352,6 +751,32 @@ export function Admin() {
           <p className="text-xs sm:text-sm text-gray-500 mt-1">Monitoramento em tempo real</p>
         </div>
         <div className="flex items-center gap-3 flex-wrap">
+          <div className="flex items-center gap-1.5 bg-white border border-gray-200 rounded-full pl-3 pr-1 py-0.5 shadow-sm">
+            <Store size={14} className="text-[#1A4B9F]" />
+            <select
+              value={selectedMarket}
+              onChange={e => handleSelectMarket(e.target.value)}
+              className="text-xs font-semibold text-gray-700 bg-transparent outline-none py-1 pr-2 max-w-[180px]"
+              title="Filtrar por mercado"
+            >
+              <option value="ALL">Todos os mercados</option>
+              {markets.map(m => (
+                <option key={m.id} value={m.id}>{m.name}{m.active ? '' : ' (desativado)'}</option>
+              ))}
+            </select>
+          </div>
+          <button
+            onClick={openMarketModal}
+            className="flex items-center gap-2 bg-indigo-600 text-white px-4 py-1.5 rounded-full text-xs font-semibold shadow-sm hover:bg-indigo-700 transition-colors"
+          >
+            <Store size={14} /> Mercados
+          </button>
+          <button
+            onClick={openCustomerModal}
+            className="flex items-center gap-2 bg-amber-600 text-white px-4 py-1.5 rounded-full text-xs font-semibold shadow-sm hover:bg-amber-700 transition-colors"
+          >
+            <User size={14} /> Clientes
+          </button>
           <button
             onClick={() => { setShowHistoryModal(true); fetchHistory(); }}
             className="flex items-center gap-2 bg-green-600 text-white px-4 py-1.5 rounded-full text-xs font-semibold shadow-sm hover:bg-green-700 transition-colors"
@@ -359,7 +784,7 @@ export function Admin() {
             <Calendar size={14} /> Histórico Filtrado
           </button>
           <button
-            onClick={() => { setShowUserModal(true); fetchUsers(); }}
+            onClick={openUserModal}
             className="flex items-center gap-2 bg-[#1A4B9F] text-white px-4 py-1.5 rounded-full text-xs font-semibold shadow-sm hover:bg-blue-800 transition-colors"
           >
             <Users size={14} /> Gerenciar Equipe
@@ -457,6 +882,7 @@ export function Admin() {
                     </div>
                     <p className="text-xs text-gray-500 leading-tight">
                       → Indo para {driver.currentDelivery?.customer?.neighborhood}
+                      {markets.length > 1 && driver.currentDelivery?.market?.name && ` (${driver.currentDelivery.market.name})`}
                       {(driver.queuedCount ?? 0) > 0 && ` · +${driver.queuedCount} aguardando`}
                     </p>
                   </>
@@ -467,7 +893,7 @@ export function Admin() {
                   </div>
                 ) : driver.status === 'NO_MERCADO' ? (
                   <div className="text-[#E65100] text-xs font-semibold mb-1 flex items-center gap-1.5">
-                    <Circle size={8} fill="currentColor" /> Disponível no mercado
+                    <Circle size={8} fill="currentColor" /> Disponível no mercado{markets.length > 1 && driver.currentMarket?.name ? ` ${driver.currentMarket.name}` : ''}
                     {(driver.queuedCount ?? 0) > 0 && <span className="text-gray-500 font-medium">· {driver.queuedCount} aguardando saída</span>}
                   </div>
                 ) : (
@@ -499,7 +925,10 @@ export function Admin() {
                 className="w-full text-left flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-white border border-amber-200 hover:border-[#E65100] transition-colors"
               >
                 <div>
-                  <p className="font-semibold text-gray-800 capitalize text-sm">{d.customer.name}</p>
+                  <p className="font-semibold text-gray-800 capitalize text-sm flex items-center gap-2 flex-wrap">
+                    {d.customer.name}
+                    {showMarketTags && <MarketBadge name={d.market?.name} />}
+                  </p>
                   <p className="text-xs text-gray-500">
                     {[d.customer.neighborhood, [d.customer.street, d.customer.number].filter(Boolean).join(', ')].filter(Boolean).join(' — ')}
                   </p>
@@ -630,6 +1059,7 @@ export function Admin() {
                                 <div className="flex items-center flex-wrap gap-1.5">
                                   <span className="font-semibold text-gray-700 capitalize">{entrega.customer.name}</span>
                                   <span className="text-[11px] text-gray-400">({entrega.customer.neighborhood})</span>
+                                  {showMarketTags && <MarketBadge name={entrega.market?.name} />}
                                   {isFromPreviousDay && (
                                     <span className="font-semibold bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded-full text-[10px]">
                                       Dia {formatShortDate(entrega.createdAt)} · {formatTime(entrega.createdAt)}
@@ -738,6 +1168,7 @@ export function Admin() {
                   <tr className="text-gray-400 border-b border-gray-100 text-[11px] uppercase">
                     <th className="p-4 font-medium">Data</th>
                     <th className="p-4 font-medium">Cliente</th>
+                    {showMarketTags && <th className="p-4 font-medium">Mercado</th>}
                     <th className="p-4 font-medium">Local</th>
                     <th className="p-4 font-medium">Motorista</th>
                     <th className="p-4 font-medium">Pagamento</th>
@@ -747,12 +1178,13 @@ export function Admin() {
                 </thead>
                 <tbody className="text-gray-700">
                   {filteredHistory.length === 0 && (
-                    <tr><td colSpan={7} className="p-8 text-center text-gray-400 text-sm">Nenhuma entrega encontrada para este período.</td></tr>
+                    <tr><td colSpan={showMarketTags ? 8 : 7} className="p-8 text-center text-gray-400 text-sm">Nenhuma entrega encontrada para este período.</td></tr>
                   )}
                   {filteredHistory.map((h) => (
                     <tr key={h.id} onClick={() => goToDetails(h.id, true)} className="border-b border-gray-50 hover:bg-gray-50 transition-colors cursor-pointer">
                       <td className="p-4 font-medium text-gray-600">{formatDate(h.createdAt)} <span className="text-[10px] ml-1">{formatTime(h.createdAt)}</span></td>
                       <td className="p-4 font-semibold text-gray-800 capitalize">{h.customer.name}</td>
+                      {showMarketTags && <td className="p-4"><MarketBadge name={h.market?.name} /></td>}
                       <td className="p-4 text-gray-500">{h.customer.neighborhood}</td>
                       <td className="p-4 text-gray-600">{h.driver?.name || '-'}</td>
                       <td className="p-4"><PaymentChips delivery={h} /></td>
@@ -800,21 +1232,392 @@ export function Admin() {
         </div>
       )}
 
-      {showUserModal && (
+      {showMarketModal && (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="bg-indigo-600 text-white p-4 flex justify-between items-center shrink-0">
+              <h3 className="font-bold flex items-center gap-2"><Store size={18} /> Gerenciar Mercados</h3>
+              <button onClick={() => setShowMarketModal(false)} className="text-indigo-200 hover:text-white"><X size={20} /></button>
+            </div>
+
+            <div className="flex flex-col md:flex-row overflow-hidden">
+              <div className="w-full md:w-2/5 p-5 border-r border-gray-100 bg-gray-50 overflow-y-auto">
+                <h4 className="text-sm font-bold text-gray-800 mb-4 flex items-center gap-2">
+                  {editingMarketId ? <Pencil size={16} className="text-indigo-600" /> : <Store size={16} className="text-indigo-600" />}
+                  {editingMarketId ? 'Editar Mercado' : 'Novo Mercado'}
+                </h4>
+                <form onSubmit={handleSaveMarket} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">Nome *</label>
+                    <input required type="text" value={marketForm.name} onChange={e => setMarketForm({...marketForm, name: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm" placeholder="Ex.: PreçoBom Centro" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">Endereço (opcional)</label>
+                    <input type="text" value={marketForm.address} onChange={e => setMarketForm({...marketForm, address: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm" placeholder="Rua, número, bairro" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">Latitude *</label>
+                      <input required type="text" inputMode="decimal" value={marketForm.latitude} onChange={e => setMarketForm({...marketForm, latitude: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm" placeholder="-24.4965" />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">Longitude *</label>
+                      <input required type="text" inputMode="decimal" value={marketForm.longitude} onChange={e => setMarketForm({...marketForm, longitude: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm" placeholder="-47.8423" />
+                    </div>
+                  </div>
+                  <button type="button" onClick={useMyLocation} disabled={locating} className="w-full flex items-center justify-center gap-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-100 py-2 rounded-lg transition-colors disabled:opacity-50">
+                    <Crosshair size={14} /> {locating ? 'Buscando localização...' : 'Usar minha localização atual'}
+                  </button>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">Raio da cerca virtual (metros)</label>
+                    <input required type="number" min={10} max={2000} value={marketForm.radiusMeters} onChange={e => setMarketForm({...marketForm, radiusMeters: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm" />
+                    <p className="text-[11px] text-gray-400 mt-1">O motorista conta como "no mercado" dentro deste raio.</p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button type="submit" disabled={loadingMarket} className="flex-1 bg-indigo-600 text-white font-bold text-sm py-3 rounded-lg shadow-sm hover:bg-indigo-700 transition-colors disabled:opacity-50">
+                      {loadingMarket ? 'Salvando...' : editingMarketId ? 'Salvar Alterações' : 'Cadastrar Mercado'}
+                    </button>
+                    {editingMarketId && (
+                      <button type="button" onClick={cancelEditMarket} className="px-4 text-sm font-semibold text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Cancelar</button>
+                    )}
+                  </div>
+                </form>
+              </div>
+
+              <div className="w-full md:w-3/5 p-5 overflow-y-auto bg-white">
+                <h4 className="text-sm font-bold text-gray-800 mb-4 flex items-center gap-2">
+                  <Shield size={16} className="text-indigo-600" /> Mercados Cadastrados
+                </h4>
+                {markets.length === 0 && <p className="text-sm text-gray-400">Nenhum mercado cadastrado.</p>}
+                <div className="space-y-3">
+                  {markets.map(m => (
+                    <div key={m.id} className={`border rounded-lg p-3 ${m.active ? 'border-gray-200' : 'border-gray-200 bg-gray-50 opacity-70'}`}>
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-gray-800 text-sm flex items-center gap-2">
+                            {m.name}
+                            {!m.active && <span className="text-[10px] font-bold bg-gray-200 text-gray-600 px-2 py-0.5 rounded-full">Desativado</span>}
+                          </p>
+                          {m.address && <p className="text-xs text-gray-500">{m.address}</p>}
+                          <p className="text-[11px] text-gray-400 mt-0.5">
+                            {m.latitude.toFixed(5)}, {m.longitude.toFixed(5)} · raio {m.radiusMeters} m
+                          </p>
+                          <p className="text-[11px] text-gray-500 mt-1">
+                            {m._count?.users ?? 0} caixa(s) · {m._count?.customers ?? 0} cliente(s) · {m._count?.deliveries ?? 0} entrega(s)
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button onClick={() => startEditMarket(m)} className="p-1.5 text-gray-400 hover:text-indigo-600" title="Editar"><Pencil size={15} /></button>
+                          <button onClick={() => handleToggleMarket(m)} className="text-[11px] font-semibold px-2 py-1 rounded-md border border-gray-200 text-gray-600 hover:bg-gray-50">
+                            {m.active ? 'Desativar' : 'Ativar'}
+                          </button>
+                          <button onClick={() => handleDeleteMarket(m)} className="p-1.5 text-red-400 hover:text-red-600" title="Excluir"><Trash2 size={15} /></button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showCustomerModal && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-5xl overflow-hidden flex flex-col h-[85vh]">
+            <div className="bg-amber-600 text-white p-4 flex justify-between items-center shrink-0">
+              <h3 className="font-bold flex items-center gap-2"><User size={18} /> Gerenciar Clientes</h3>
+              <button onClick={() => { setShowCustomerModal(false); setEditingCustomer(null); }} className="text-amber-100 hover:text-white"><X size={20} /></button>
+            </div>
+
+            <div className="p-4 bg-gray-50 border-b border-gray-100 shrink-0 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="relative">
+                  <Search size={15} className="absolute left-3 top-2.5 text-gray-400" />
+                  <input
+                    type="text"
+                    placeholder="Buscar por nome, telefone, bairro ou rua..."
+                    value={customerFilters.search}
+                    onChange={e => setCustomerFilters(prev => ({ ...prev, search: e.target.value }))}
+                    className="w-full border border-gray-300 rounded-lg p-2 pl-9 text-sm bg-white outline-none focus:border-amber-600"
+                  />
+                </div>
+                <select
+                  value={customerFilters.marketId}
+                  onChange={e => setCustomerFilters(prev => ({ ...prev, marketId: e.target.value }))}
+                  className="w-full border border-gray-300 rounded-lg p-2 text-sm bg-white outline-none focus:border-amber-600"
+                >
+                  <option value="ALL">Todos os mercados</option>
+                  <option value="NONE">Sem mercado vinculado</option>
+                  {markets.map(m => (
+                    <option key={m.id} value={m.id}>{m.name}{m.active ? '' : ' (desativado)'}</option>
+                  ))}
+                </select>
+                <select
+                  value={customerFilters.type}
+                  onChange={e => setCustomerFilters(prev => ({ ...prev, type: e.target.value }))}
+                  className="w-full border border-gray-300 rounded-lg p-2 text-sm bg-white outline-none focus:border-amber-600"
+                >
+                  <option value="ALL">Todos os tipos (Urbano e Rural)</option>
+                  <option value="URBAN">Somente Urbano</option>
+                  <option value="RURAL">Somente Sítio / Zona Rural</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto">
+              {loadingCustomers ? (
+                <div className="flex items-center justify-center py-16">
+                  <Loader2 className="animate-spin text-amber-600" size={30} />
+                </div>
+              ) : (
+                <table className="w-full text-left text-sm whitespace-nowrap">
+                  <thead className="bg-white sticky top-0 shadow-sm">
+                    <tr className="text-gray-400 border-b border-gray-100 text-[11px] uppercase">
+                      <th className="p-4 font-medium">Cliente</th>
+                      <th className="p-4 font-medium">Telefone</th>
+                      <th className="p-4 font-medium">Endereço / Bairro</th>
+                      <th className="p-4 font-medium">Mercado</th>
+                      <th className="p-4 font-medium text-center">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="text-gray-700">
+                    {filteredCustomers.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="p-8 text-center text-gray-400 text-sm">
+                          Nenhum cliente encontrado com esses filtros.
+                        </td>
+                      </tr>
+                    )}
+                    {filteredCustomers.map(c => (
+                      <tr key={c.id} className={`border-b border-gray-50 transition-colors ${editingCustomer?.id === c.id ? 'bg-amber-50/70' : 'hover:bg-gray-50'}`}>
+                        <td className="p-4">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-gray-800 capitalize">{c.name}</span>
+                            {c.isRural && (
+                              <span className="inline-flex items-center gap-0.5 text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full">
+                                <Sprout size={10} /> SÍTIO
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="p-4 text-gray-500 text-xs">{c.phone || '-'}</td>
+                        <td className="p-4 text-gray-600 text-xs whitespace-normal max-w-[260px]">
+                          {[c.neighborhood, [c.street, c.number].filter(Boolean).join(', ')].filter(Boolean).join(' — ') || '-'}
+                        </td>
+                        <td className="p-4 text-xs">
+                          {c.market?.name ? <MarketBadge name={c.market.name} /> : <span className="text-gray-400">Compartilhado</span>}
+                        </td>
+                        <td className="p-4">
+                          <div className="flex items-center justify-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => startEditCustomer(c)}
+                              className="text-gray-400 hover:text-amber-600 transition-colors"
+                              title="Editar cliente"
+                            >
+                              <Pencil size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomer(c)}
+                              disabled={deletingCustomerId === c.id}
+                              className="text-red-400 hover:text-red-600 transition-colors disabled:opacity-40"
+                              title="Excluir cliente"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <div className="bg-white border-t border-gray-100 p-3 shrink-0 flex justify-between items-center text-xs text-gray-500 font-semibold">
+              <span>Mostrando {filteredCustomers.length} de {customersList.length} clientes</span>
+              {(customerFilters.search || customerFilters.marketId !== 'ALL' || customerFilters.type !== 'ALL') && (
+                <button
+                  type="button"
+                  onClick={() => setCustomerFilters({ search: '', marketId: 'ALL', type: 'ALL' })}
+                  className="text-amber-700 hover:underline"
+                >
+                  Limpar filtros
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editingCustomer && (
+        <div className="fixed inset-0 bg-black/60 z-[60] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[92vh]">
+            <div className="bg-amber-600 text-white p-4 flex justify-between items-center shrink-0">
+              <h3 className="font-bold flex items-center gap-2">
+                <Pencil size={17} /> Editar Cliente
+              </h3>
+              <button type="button" onClick={cancelEditCustomer} className="text-amber-100 hover:text-white">
+                <X size={20} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveCustomer} className="p-5 space-y-4 overflow-y-auto">
+              <button
+                type="button"
+                onClick={() => setCustomerEditForm(prev => ({ ...prev, isRural: !prev.isRural }))}
+                className={`w-full flex items-start gap-3 text-left p-3 rounded-lg border-2 transition-colors ${
+                  customerEditForm.isRural ? 'bg-amber-50 border-amber-400' : 'bg-white border-gray-200 hover:bg-gray-50'
+                }`}
+              >
+                <Sprout size={20} className={customerEditForm.isRural ? 'text-amber-600 mt-0.5' : 'text-gray-400 mt-0.5'} />
+                <span className="flex-1">
+                  <span className={`block text-xs font-extrabold ${customerEditForm.isRural ? 'text-amber-800' : 'text-gray-600'}`}>
+                    {customerEditForm.isRural ? 'É SÍTIO / ZONA RURAL' : 'É sítio / zona rural?'}
+                  </span>
+                  <span className="block text-[11px] text-gray-500 leading-snug">
+                    {customerEditForm.isRural
+                      ? 'Rua e número ficam opcionais para este cliente.'
+                      : 'Marque se o cliente mora em sítio ou zona rural sem endereço formal.'}
+                  </span>
+                </span>
+                <span className={`mt-0.5 w-9 h-5 rounded-full flex items-center px-0.5 transition-colors ${customerEditForm.isRural ? 'bg-amber-500 justify-end' : 'bg-gray-300 justify-start'}`}>
+                  <span className="w-4 h-4 bg-white rounded-full shadow" />
+                </span>
+              </button>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">Nome *</label>
+                  <input
+                    required
+                    type="text"
+                    value={customerEditForm.name}
+                    onChange={e => setCustomerEditForm(prev => ({ ...prev, name: e.target.value }))}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-amber-600 text-sm"
+                    placeholder="Nome do cliente"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">Telefone / WhatsApp</label>
+                  <input
+                    type="text"
+                    value={customerEditForm.phone}
+                    onChange={e => setCustomerEditForm(prev => ({ ...prev, phone: e.target.value }))}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-amber-600 text-sm"
+                    placeholder="(13) 99999-9999"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">Bairro *</label>
+                  <input
+                    required
+                    type="text"
+                    value={customerEditForm.neighborhood}
+                    onChange={e => setCustomerEditForm(prev => ({ ...prev, neighborhood: e.target.value }))}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-amber-600 text-sm"
+                    placeholder="Bairro"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">Mercado</label>
+                  <select
+                    value={customerEditForm.marketId}
+                    onChange={e => setCustomerEditForm(prev => ({ ...prev, marketId: e.target.value }))}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-amber-600 text-sm"
+                  >
+                    <option value="">Compartilhado (sem mercado fixo)</option>
+                    {markets.map(m => (
+                      <option key={m.id} value={m.id}>{m.name}{m.active ? '' : ' (desativado)'}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-4">
+                <div className="col-span-2">
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">
+                    {customerEditForm.isRural ? 'Rua / Estrada (opcional)' : 'Rua / Logradouro *'}
+                  </label>
+                  <input
+                    required={!customerEditForm.isRural}
+                    type="text"
+                    value={customerEditForm.street}
+                    onChange={e => setCustomerEditForm(prev => ({ ...prev, street: e.target.value }))}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-amber-600 text-sm"
+                    placeholder="Nome da rua"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">
+                    {customerEditForm.isRural ? 'Número (opc.)' : 'Número *'}
+                  </label>
+                  <input
+                    required={!customerEditForm.isRural}
+                    type="text"
+                    value={customerEditForm.number}
+                    onChange={e => setCustomerEditForm(prev => ({ ...prev, number: e.target.value }))}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-amber-600 text-sm"
+                    placeholder="123"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 mb-1">Ponto de Referência</label>
+                <input
+                  type="text"
+                  value={customerEditForm.reference}
+                  onChange={e => setCustomerEditForm(prev => ({ ...prev, reference: e.target.value }))}
+                  className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-amber-600 text-sm"
+                  placeholder="Próximo à praça, portão azul..."
+                />
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={cancelEditCustomer}
+                  disabled={savingCustomer}
+                  className="flex-1 py-3 rounded-lg border border-gray-300 text-sm font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingCustomer}
+                  className="flex-1 bg-amber-600 text-white font-bold text-sm py-3 rounded-lg shadow-sm hover:bg-amber-700 transition-colors disabled:opacity-50"
+                >
+                  {savingCustomer ? 'Salvando...' : 'Salvar Alterações'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showUserModal && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-5xl overflow-hidden flex flex-col max-h-[90vh]">
 
             <div className="bg-[#1A4B9F] text-white p-4 flex justify-between items-center shrink-0">
               <h3 className="font-bold flex items-center gap-2"><Users size={18} /> Gerenciar Equipe</h3>
-              <button onClick={() => setShowUserModal(false)} className="text-blue-200 hover:text-white"><X size={20} /></button>
+              <button onClick={() => { setShowUserModal(false); cancelEditUser(); }} className="text-blue-200 hover:text-white"><X size={20} /></button>
             </div>
 
             <div className="flex flex-col md:flex-row h-full overflow-hidden">
               <div className="w-full md:w-1/3 p-5 border-r border-gray-100 bg-gray-50 overflow-y-auto">
                 <h4 className="text-sm font-bold text-gray-800 mb-4 flex items-center gap-2">
-                  <UserPlus size={16} className="text-[#1A4B9F]" /> Novo Usuário
+                  {editingUserId ? <Pencil size={16} className="text-[#1A4B9F]" /> : <UserPlus size={16} className="text-[#1A4B9F]" />}
+                  {editingUserId ? 'Editar Usuário' : 'Novo Usuário'}
                 </h4>
-                <form onSubmit={handleRegisterUser} className="space-y-4">
+                <form onSubmit={handleSaveUser} className="space-y-4">
                   <div>
                     <label className="block text-xs font-semibold text-gray-600 mb-1">Nome Completo *</label>
                     <input required type="text" value={newUser.name} onChange={e => setNewUser({...newUser, name: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm" placeholder="Nome do funcionário" />
@@ -824,58 +1627,148 @@ export function Admin() {
                     <input required type="email" value={newUser.email} onChange={e => setNewUser({...newUser, email: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm" placeholder="email@precobom.com" />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-gray-600 mb-1">Senha de Acesso *</label>
-                    <input required type="password" value={newUser.password} onChange={e => setNewUser({...newUser, password: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm" placeholder="Digite uma senha segura" />
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      {editingUserId ? 'Nova Senha (opcional)' : 'Senha de Acesso *'}
+                    </label>
+                    <input
+                      required={!editingUserId}
+                      type="password"
+                      value={newUser.password}
+                      onChange={e => setNewUser({...newUser, password: e.target.value})}
+                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
+                      placeholder={editingUserId ? 'Deixe em branco para manter' : 'Digite uma senha segura'}
+                    />
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-gray-600 mb-1">Cargo / Função *</label>
-                    <select value={newUser.role} onChange={e => setNewUser({...newUser, role: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm">
+                    <select value={newUser.role} onChange={e => handleChangeRole(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm">
                       <option value="MOTORISTA">Motorista (App Mobile)</option>
                       <option value="CAIXA">Caixa (PWA)</option>
                       <option value="ADMIN">Administrador (PWA)</option>
                     </select>
+                    {newUser.role === 'MOTORISTA' && (
+                      <p className="text-[11px] text-gray-400 mt-1">Motoristas atendem todos os mercados.</p>
+                    )}
                   </div>
-                  <button type="submit" disabled={loadingUser} className="w-full bg-[#1A4B9F] text-white font-bold text-sm py-3 mt-2 rounded-lg shadow-sm hover:bg-blue-800 active:bg-blue-900 transition-colors disabled:opacity-50">
-                    {loadingUser ? 'Cadastrando...' : 'Cadastrar Usuário'}
-                  </button>
+                  {newUser.role === 'CAIXA' && (
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">Mercado do Caixa *</label>
+                      <select required value={newUser.marketId} onChange={e => setNewUser({...newUser, marketId: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm">
+                        <option value="" disabled>Selecione o mercado</option>
+                        {activeMarkets.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                      </select>
+                      {activeMarkets.length === 0 && (
+                        <p className="text-[11px] text-red-500 mt-1">Cadastre um mercado antes (botão "Mercados").</p>
+                      )}
+                    </div>
+                  )}
+                  <div className="flex gap-2 pt-1">
+                    <button type="submit" disabled={loadingUser} className="flex-1 bg-[#1A4B9F] text-white font-bold text-sm py-3 rounded-lg shadow-sm hover:bg-blue-800 active:bg-blue-900 transition-colors disabled:opacity-50">
+                      {loadingUser ? 'Salvando...' : editingUserId ? 'Salvar Alterações' : 'Cadastrar Usuário'}
+                    </button>
+                    {editingUserId && (
+                      <button type="button" onClick={cancelEditUser} className="px-4 text-sm font-semibold text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50">
+                        Cancelar
+                      </button>
+                    )}
+                  </div>
                 </form>
               </div>
 
-              <div className="w-full md:w-2/3 p-5 overflow-y-auto bg-white">
-                <h4 className="text-sm font-bold text-gray-800 mb-4 flex items-center gap-2">
-                  <Shield size={16} className="text-[#1A4B9F]" /> Usuários Cadastrados
-                </h4>
-                <div className="overflow-x-auto">
+              <div className="w-full md:w-2/3 p-5 overflow-y-auto bg-white flex flex-col">
+                <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+                  <h4 className="text-sm font-bold text-gray-800 flex items-center gap-2">
+                    <Shield size={16} className="text-[#1A4B9F]" /> Usuários Cadastrados ({filteredUsers.length})
+                  </h4>
+                  {(userFilters.search || userFilters.role !== 'ALL' || userFilters.marketId !== 'ALL') && (
+                    <button
+                      type="button"
+                      onClick={() => setUserFilters({ search: '', role: 'ALL', marketId: 'ALL' })}
+                      className="text-xs font-semibold text-[#1A4B9F] hover:underline"
+                    >
+                      Limpar filtros
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-4">
+                  <div className="relative">
+                    <Search size={14} className="absolute left-3 top-2.5 text-gray-400" />
+                    <input
+                      type="text"
+                      placeholder="Buscar nome ou e-mail..."
+                      value={userFilters.search}
+                      onChange={e => setUserFilters(prev => ({ ...prev, search: e.target.value }))}
+                      className="w-full border border-gray-300 rounded-lg p-2 pl-8 text-xs outline-none focus:border-[#1A4B9F]"
+                    />
+                  </div>
+                  <select
+                    value={userFilters.role}
+                    onChange={e => setUserFilters(prev => ({ ...prev, role: e.target.value }))}
+                    className="w-full border border-gray-300 rounded-lg p-2 text-xs bg-white outline-none focus:border-[#1A4B9F]"
+                  >
+                    <option value="ALL">Todas as funções</option>
+                    <option value="ADMIN">Administrador</option>
+                    <option value="CASHIER">Caixa</option>
+                    <option value="DRIVER">Motorista</option>
+                  </select>
+                  <select
+                    value={userFilters.marketId}
+                    onChange={e => setUserFilters(prev => ({ ...prev, marketId: e.target.value }))}
+                    className="w-full border border-gray-300 rounded-lg p-2 text-xs bg-white outline-none focus:border-[#1A4B9F]"
+                  >
+                    <option value="ALL">Todos os mercados</option>
+                    <option value="NONE">Sem mercado / Rede toda</option>
+                    {markets.map(m => (
+                      <option key={m.id} value={m.id}>{m.name}{m.active ? '' : ' (desativado)'}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="overflow-x-auto flex-1">
                   <table className="w-full text-left text-sm whitespace-nowrap">
                     <thead>
                       <tr className="text-gray-400 border-b border-gray-100 text-[11px] uppercase">
                         <th className="pb-3 font-medium">Nome</th>
                         <th className="pb-3 font-medium">E-mail</th>
                         <th className="pb-3 font-medium">Cargo</th>
+                        <th className="pb-3 font-medium">Mercado</th>
                         <th className="pb-3 font-medium text-center">Ações</th>
                       </tr>
                     </thead>
                     <tbody className="text-gray-700">
-                      {usersList.length === 0 && (
-                        <tr><td colSpan={4} className="py-4 text-center text-gray-400 text-sm">Nenhum usuário cadastrado.</td></tr>
+                      {filteredUsers.length === 0 && (
+                        <tr><td colSpan={5} className="py-6 text-center text-gray-400 text-sm">Nenhum usuário encontrado.</td></tr>
                       )}
-                      {usersList.map((u) => (
-                        <tr key={u.id} className="border-b border-gray-50 hover:bg-gray-50 transition-colors">
+                      {filteredUsers.map((u) => (
+                        <tr key={u.id} className={`border-b border-gray-50 transition-colors ${editingUserId === u.id ? 'bg-blue-50/70' : 'hover:bg-gray-50'}`}>
                           <td className="py-3 font-semibold text-gray-800 capitalize">{u.name}</td>
                           <td className="py-3 text-gray-500">{u.email}</td>
                           <td className="py-3">
                             <span className={`text-[10px] font-bold px-2 py-1 rounded-md ${
-                              u.role === 'ADMIN' ? 'bg-purple-50 text-purple-700' :
-                              u.role === 'CAIXA' ? 'bg-blue-50 text-blue-700' :
+                              normalizeUserRole(u.role) === 'ADMIN' ? 'bg-purple-50 text-purple-700' :
+                              normalizeUserRole(u.role) === 'CASHIER' ? 'bg-blue-50 text-blue-700' :
                               'bg-orange-50 text-orange-700'
                             }`}>
-                              {u.role}
+                              {getRoleLabel(u.role)}
                             </span>
                           </td>
-                          <td className="py-3 text-center">
-                            <button onClick={() => handleDeleteUser(u.id)} className="text-red-400 hover:text-red-600 transition-colors" title="Excluir usuário">
-                              <Trash2 size={16} className="mx-auto" />
-                            </button>
+                          <td className="py-3 text-gray-500 text-xs">
+                            {normalizeUserRole(u.role) === 'CASHIER'
+                              ? (u.market?.name ?? <span className="text-red-500">Sem mercado</span>)
+                              : normalizeUserRole(u.role) === 'DRIVER'
+                                ? 'Todos'
+                                : '-'}
+                          </td>
+                          <td className="py-3">
+                            <div className="flex items-center justify-center gap-2">
+                              <button onClick={() => startEditUser(u)} className="text-gray-400 hover:text-[#1A4B9F] transition-colors" title="Editar usuário">
+                                <Pencil size={15} />
+                              </button>
+                              <button onClick={() => handleDeleteUser(u.id)} className="text-red-400 hover:text-red-600 transition-colors" title="Excluir usuário">
+                                <Trash2 size={15} />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}

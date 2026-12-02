@@ -1,6 +1,7 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import type { ReactNode } from 'react';
 import axios from 'axios';
-import { Search, Package, Plus, Minus, Clock, UserPlus, X, MapPin, Truck, WifiOff, FileText, CheckCircle2, Banknote, Pencil, Ban, Sprout } from 'lucide-react';
+import { Search, Package, Plus, Minus, Clock, UserPlus, X, MapPin, Truck, WifiOff, FileText, CheckCircle2, Banknote, Pencil, Ban, Sprout, ChevronDown } from 'lucide-react';
 import { PaymentChips } from '../../components/ui/PaymentBadges';
 import { formatBRL, parseMoney } from '../../utils/money';
 
@@ -17,6 +18,16 @@ const BAIRROS_REGISTRO = [
   'Vila Cabral', 'Vila Flórida', 'Vila Nova', 'Vila Ponce', 'Vila Ribeirópolis',
   'Vila Romão', 'Vila São Francisco', 'Vila Tupy', 'Votupoca'
 ];
+
+const CANCEL_REASONS = [
+  'Cliente desistiu da compra',
+  'Erro no lançamento do pedido',
+  'Endereço incorreto / fora da área',
+  'Cliente não encontrado',
+  'Outro motivo',
+];
+
+const OTHER_REASON = 'Outro motivo';
 
 interface ViaCepResult {
   cep: string; logradouro: string; complemento: string;
@@ -39,10 +50,56 @@ interface Delivery {
   description: string | null; status: string; createdAt: string;
   startedAt: string | null; finishedAt: string | null;
   canceledAt?: string | null; cancelReason?: string | null;
+  canceledBy?: { id: string; name: string; role?: string } | null;
   customer: Customer; driver: User | null;
 }
 
 const SHOW_FINISHED_TAB = false;
+
+const normalizeSearch = (text: string) =>
+  text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+const getLoggedUserId = (): string | null => {
+  const userKeys = ['@PrecoBom:user', 'user', '@preco_bom:user'];
+  for (const key of userKeys) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.id === 'string' && parsed.id.trim() !== '') return parsed.id;
+    } catch {}
+  }
+
+  const decodeJwtId = (rawToken: string): string | null => {
+    try {
+      const token = rawToken.replace(/^Bearer\s+/i, '').trim();
+      const parts = token.split('.');
+      if (parts.length !== 3) return null;
+      const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const payload = JSON.parse(atob(base64));
+      const id = payload?.id ?? payload?.userId ?? payload?.sub;
+      return typeof id === 'string' && id.trim() !== '' ? id : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const authHeader = axios.defaults.headers.common?.Authorization;
+  if (typeof authHeader === 'string') {
+    const id = decodeJwtId(authHeader);
+    if (id) return id;
+  }
+
+  const tokenKeys = ['@PrecoBom:token', 'token', '@preco_bom:token'];
+  for (const key of tokenKeys) {
+    const raw = localStorage.getItem(key);
+    if (!raw) continue;
+    const id = decodeJwtId(raw);
+    if (id) return id;
+  }
+
+  return null;
+};
 
 const isSameDay = (iso: string, nowMs: number) =>
   new Date(iso).toDateString() === new Date(nowMs).toDateString();
@@ -98,6 +155,233 @@ const summarizeStops = (stops: DriverStop[]) => {
   return [...counts.entries()].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(' · ');
 };
 
+interface CustomerSearchSelectProps {
+  customers: Customer[];
+  value: string;
+  onChange: (customerId: string) => void;
+  placeholder?: string;
+  rightAction?: ReactNode;
+  onCreateWithName?: (name: string) => void;
+}
+
+function CustomerSearchSelect({
+  customers,
+  value,
+  onChange,
+  placeholder = 'Digite o nome do cliente...',
+  rightAction,
+  onCreateWithName,
+}: CustomerSearchSelectProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const prevValueRef = useRef(value);
+
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState(() => {
+    const initial = customers.find(c => c.id === value);
+    return initial ? initial.name : '';
+  });
+
+  const selectedCustomer = useMemo(
+    () => customers.find(c => c.id === value) ?? null,
+    [customers, value]
+  );
+
+  useEffect(() => {
+    if (value !== prevValueRef.current) {
+      prevValueRef.current = value;
+      if (!value) {
+        if (!open) setQuery('');
+      } else {
+        const found = customers.find(c => c.id === value);
+        if (found) setQuery(found.name);
+      }
+    } else if (value && !open && selectedCustomer && query !== selectedCustomer.name) {
+      setQuery(selectedCustomer.name);
+    }
+  }, [value, customers, open, query, selectedCustomer]);
+
+  useEffect(() => {
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
+
+  const filteredCustomers = useMemo(() => {
+    const term = normalizeSearch(query);
+    const list = !term
+      ? [...customers]
+      : customers.filter(c => {
+          const name = normalizeSearch(c.name);
+          const neighborhood = normalizeSearch(c.neighborhood ?? '');
+          const street = normalizeSearch(c.street ?? '');
+          return name.includes(term) || neighborhood.includes(term) || street.includes(term);
+        });
+
+    return list.sort((a, b) => {
+      if (term) {
+        const aName = normalizeSearch(a.name);
+        const bName = normalizeSearch(b.name);
+        const aStarts = aName.startsWith(term) ? 0 : aName.includes(term) ? 1 : 2;
+        const bStarts = bName.startsWith(term) ? 0 : bName.includes(term) ? 1 : 2;
+        if (aStarts !== bStarts) return aStarts - bStarts;
+      }
+      return a.name.localeCompare(b.name, 'pt-BR');
+    });
+  }, [customers, query]);
+
+  const visibleOptions = filteredCustomers.slice(0, 50);
+
+  const handleSelect = (customer: Customer) => {
+    onChange(customer.id);
+    setQuery(customer.name);
+    setOpen(false);
+  };
+
+  const handleClear = () => {
+    onChange('');
+    setQuery('');
+    setOpen(true);
+    inputRef.current?.focus();
+  };
+
+  return (
+    <div ref={containerRef} className="relative">
+      <div className="flex bg-white border border-gray-300 rounded-lg overflow-hidden focus-within:border-[#1A4B9F] focus-within:ring-1 focus-within:ring-[#1A4B9F] transition-all">
+        <div className="pl-3 flex items-center justify-center">
+          <Search size={16} className="text-gray-400" />
+        </div>
+        <input
+          ref={inputRef}
+          type="text"
+          value={query}
+          onFocus={() => setOpen(true)}
+          onChange={e => {
+            setQuery(e.target.value);
+            setOpen(true);
+            if (value) onChange('');
+          }}
+          onKeyDown={e => {
+            if (e.key === 'Escape') {
+              setOpen(false);
+              inputRef.current?.blur();
+            }
+          }}
+          placeholder={placeholder}
+          autoComplete="off"
+          className="flex-1 min-w-0 p-3 outline-none text-sm text-gray-800 bg-transparent"
+        />
+        {(query || value) && (
+          <button
+            type="button"
+            onClick={handleClear}
+            title="Limpar busca"
+            className="px-2 text-gray-400 hover:text-gray-600 flex items-center justify-center"
+          >
+            <X size={15} />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            setOpen(prev => !prev);
+            if (!open) inputRef.current?.focus();
+          }}
+          title="Abrir lista de clientes"
+          className="px-2.5 text-gray-400 hover:text-gray-600 flex items-center justify-center border-l border-gray-100"
+        >
+          <ChevronDown size={16} className={`transition-transform ${open ? 'rotate-180' : ''}`} />
+        </button>
+        {rightAction}
+      </div>
+
+      {open && (
+        <div className="absolute z-40 mt-1 w-full rounded-lg border border-gray-200 bg-white shadow-xl overflow-hidden">
+          {visibleOptions.length === 0 ? (
+            <div className="p-3 text-center space-y-2">
+              <p className="text-xs text-gray-500">
+                Nenhum cliente encontrado para "<span className="font-semibold">{query.trim()}</span>".
+              </p>
+              {onCreateWithName && query.trim() !== '' && (
+                <button
+                  type="button"
+                  onMouseDown={e => {
+                    e.preventDefault();
+                    setOpen(false);
+                    onCreateWithName(query.trim());
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1A4B9F] bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-lg transition-colors"
+                >
+                  <UserPlus size={14} /> Cadastrar "{query.trim()}"
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              <ul className="max-h-60 overflow-y-auto divide-y divide-gray-100">
+                {visibleOptions.map(c => {
+                  const isSelected = c.id === value;
+                  const destination = formatDestination(c);
+                  return (
+                    <li
+                      key={c.id}
+                      onMouseDown={e => {
+                        e.preventDefault();
+                        handleSelect(c);
+                      }}
+                      className={`cursor-pointer px-3 py-2.5 transition-colors ${
+                        isSelected ? 'bg-blue-50' : 'hover:bg-gray-50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-sm font-semibold truncate ${isSelected ? 'text-[#1A4B9F]' : 'text-gray-800'}`}>
+                          {c.name}
+                        </span>
+                        {c.isRural && (
+                          <span className="inline-flex items-center gap-0.5 text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full flex-shrink-0">
+                            <Sprout size={10} /> SÍTIO
+                          </span>
+                        )}
+                      </div>
+                      {destination && (
+                        <p className="text-[11px] text-gray-500 truncate mt-0.5">{destination}</p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              {filteredCustomers.length > 50 && (
+                <div className="px-3 py-1.5 bg-gray-50 border-t border-gray-100 text-[11px] text-gray-500 text-center">
+                  Mostrando 50 de {filteredCustomers.length} clientes. Digite mais para filtrar.
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {selectedCustomer && (
+        <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[#1A4B9F] bg-blue-50/70 border border-blue-100 rounded-lg px-2.5 py-1.5">
+          <MapPin size={12} className="flex-shrink-0 text-[#E53E3E]" />
+          <span className="truncate font-medium">
+            {formatDestination(selectedCustomer) || 'Endereço não informado'}
+          </span>
+        </div>
+      )}
+
+      {!selectedCustomer && query.trim() !== '' && !open && (
+        <p className="mt-1.5 text-[11px] font-semibold text-amber-700">
+          Clique no cliente desejado na lista para selecioná-lo.
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function Caixa() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [drivers, setDrivers] = useState<User[]>([]);
@@ -123,7 +407,9 @@ export function Caixa() {
     customerId: '', boxCount: 1, payment: 'Dinheiro', isPaid: false, amount: '', changeFor: '', description: '', driverId: ''
   });
   const [canceling, setCanceling] = useState<Delivery | null>(null);
+  const [selectedCancelPreset, setSelectedCancelPreset] = useState('');
   const [cancelReason, setCancelReason] = useState('');
+  const [cancelError, setCancelError] = useState('');
   const [savingCancel, setSavingCancel] = useState(false);
 
   const [showCustomerModal, setShowCustomerModal] = useState(false);
@@ -260,6 +546,18 @@ export function Caixa() {
     }
   };
 
+  const openNewCustomerModal = (prefillName = '') => {
+    setIsRural(false);
+    setNewCustomer({ name: prefillName, phone: '', street: '', number: '', neighborhood: 'Centro', reference: '' });
+    setSelectedCity('Registro');
+    setCustomCity('');
+    setRawNeighborhood('Centro');
+    setIsManualNeighborhood(false);
+    setStreetSuggestions([]);
+    setShowSuggestions(false);
+    setShowCustomerModal(true);
+  };
+
   const resetCustomerModal = () => {
     setIsRural(false);
     setNewCustomer({ name: '', phone: '', street: '', number: '', neighborhood: 'Centro', reference: '' });
@@ -386,6 +684,7 @@ export function Caixa() {
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
+    if (!editForm.customerId) return alert('Por favor, selecione um cliente.');
 
     const amountValue = parseMoney(editForm.amount);
     const changeValue = parseMoney(editForm.changeFor);
@@ -423,16 +722,51 @@ export function Caixa() {
     }
   };
 
+  const openCancelModal = (delivery: Delivery) => {
+    setCanceling(delivery);
+    setSelectedCancelPreset('');
+    setCancelReason('');
+    setCancelError('');
+  };
+
+  const closeCancelModal = () => {
+    if (savingCancel) return;
+    setCanceling(null);
+    setSelectedCancelPreset('');
+    setCancelReason('');
+    setCancelError('');
+  };
+
+  const buildFinalCancelReason = () => {
+    const typed = cancelReason.trim();
+    if (!selectedCancelPreset || selectedCancelPreset === OTHER_REASON) {
+      return typed;
+    }
+    return typed ? `${selectedCancelPreset} — ${typed}` : selectedCancelPreset;
+  };
+
+  const finalCancelReason = buildFinalCancelReason();
+  const canConfirmCancel = finalCancelReason.length >= 5 && !savingCancel;
+
   const handleConfirmCancel = async () => {
     if (!canceling) return;
+    if (finalCancelReason.length < 5) {
+      setCancelError('Selecione um motivo ou escreva uma justificativa com pelo menos 5 caracteres.');
+      return;
+    }
     setSavingCancel(true);
+    setCancelError('');
     try {
-      await axios.put(`${API_URL}/deliveries/${canceling.id}/cancel`, { reason: cancelReason.trim() || null });
+      await axios.put(`${API_URL}/deliveries/${canceling.id}/cancel`, {
+        reason: finalCancelReason,
+        canceledById: getLoggedUserId(),
+      });
       setCanceling(null);
+      setSelectedCancelPreset('');
       setCancelReason('');
       fetchDeliveries();
     } catch (error: any) {
-      alert(error.response?.data?.error || 'Erro ao cancelar a entrega.');
+      setCancelError(error.response?.data?.error || 'Erro ao cancelar a entrega.');
     } finally {
       setSavingCancel(false);
     }
@@ -494,20 +828,22 @@ export function Caixa() {
 
           <div className="mb-5">
             <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">1. CLIENTE</label>
-            <div className="flex bg-white border border-gray-300 rounded-lg overflow-hidden focus-within:border-[#1A4B9F] focus-within:ring-1 focus-within:ring-[#1A4B9F] transition-all">
-              <div className="pl-3 items-center justify-center hidden sm:flex"><Search size={16} className="text-gray-400" /></div>
-              <select
-                value={selectedCustomerId}
-                onChange={(e) => setSelectedCustomerId(e.target.value)}
-                className="flex-1 min-w-0 p-3 outline-none text-sm text-gray-700 bg-transparent cursor-pointer truncate"
-              >
-                <option value="">Buscar por nome...</option>
-                {customers.map(c => <option key={c.id} value={c.id}>{c.isRural ? '🌾 ' : ''}{c.name} {c.neighborhood ? `(${c.neighborhood})` : ''}</option>)}
-              </select>
-              <button onClick={() => setShowCustomerModal(true)} className="bg-[#1A4B9F] text-white px-3 sm:px-4 hover:bg-blue-800 flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold transition-colors flex-shrink-0">
-                <UserPlus size={14} className="sm:w-4 sm:h-4" /><span className="hidden sm:inline">Novo</span>
-              </button>
-            </div>
+            <CustomerSearchSelect
+              customers={customers}
+              value={selectedCustomerId}
+              onChange={setSelectedCustomerId}
+              placeholder="Pesquisar cliente por nome ou bairro..."
+              onCreateWithName={name => openNewCustomerModal(name)}
+              rightAction={
+                <button
+                  type="button"
+                  onClick={() => openNewCustomerModal()}
+                  className="bg-[#1A4B9F] text-white px-3 sm:px-4 hover:bg-blue-800 flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold transition-colors flex-shrink-0"
+                >
+                  <UserPlus size={14} className="sm:w-4 sm:h-4" /><span className="hidden sm:inline">Novo</span>
+                </button>
+              }
+            />
           </div>
 
           <div className="mb-5">
@@ -747,8 +1083,18 @@ export function Caixa() {
                         </p>
                       </div>
                     </div>
-                    {delivery.status === 'CANCELED' && delivery.cancelReason && (
-                      <p className="text-xs text-red-600 font-medium mt-1">Motivo: {delivery.cancelReason}</p>
+                    {delivery.status === 'CANCELED' && (
+                      <div className="bg-red-50 border border-red-100 rounded-lg p-2.5 my-2 space-y-0.5">
+                        <p className="text-xs text-red-700 font-semibold">
+                          Motivo: {delivery.cancelReason || 'Não informado'}
+                        </p>
+                        {(delivery.canceledBy || delivery.canceledAt) && (
+                          <p className="text-[11px] text-red-600/90">
+                            {delivery.canceledBy ? `Cancelado por ${delivery.canceledBy.name}` : 'Cancelado'}
+                            {delivery.canceledAt ? ` às ${formatClock(delivery.canceledAt)}` : ''}
+                          </p>
+                        )}
+                      </div>
                     )}
                     {delivery.description && (
                       <div className="bg-gray-50 border border-gray-100 p-2 rounded my-2">
@@ -791,7 +1137,7 @@ export function Caixa() {
                           <option value="">Sem motorista</option>
                           {drivers.map(driver => <option key={driver.id} value={driver.id}>Motorista: {driver.name.split(' ')[0]}</option>)}
                         </select>
-                        <button type="button" onClick={() => { setCanceling(delivery); setCancelReason(''); }} className="ml-auto flex items-center gap-1 text-[11px] font-semibold text-[#E53E3E] bg-red-50 hover:bg-red-100 px-2.5 py-1.5 rounded-md transition-colors">
+                        <button type="button" onClick={() => openCancelModal(delivery)} className="ml-auto flex items-center gap-1 text-[11px] font-semibold text-[#E53E3E] bg-red-50 hover:bg-red-100 px-2.5 py-1.5 rounded-md transition-colors">
                           <Ban size={12} /> Cancelar
                         </button>
                       </div>
@@ -815,9 +1161,12 @@ export function Caixa() {
             <form onSubmit={handleSaveEdit} className="p-5 space-y-4 overflow-y-auto">
               <div>
                 <label className="block text-xs font-semibold text-gray-600 mb-1">Cliente</label>
-                <select value={editForm.customerId} onChange={e => setEditForm({ ...editForm, customerId: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-sm">
-                  {customers.map(c => <option key={c.id} value={c.id}>{c.isRural ? '🌾 ' : ''}{c.name} {c.neighborhood ? `(${c.neighborhood})` : ''}</option>)}
-                </select>
+                <CustomerSearchSelect
+                  customers={customers}
+                  value={editForm.customerId}
+                  onChange={customerId => setEditForm(prev => ({ ...prev, customerId }))}
+                  placeholder="Pesquisar cliente por nome ou bairro..."
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-4">
@@ -874,31 +1223,102 @@ export function Caixa() {
 
       {canceling && (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm overflow-hidden">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col max-h-[92vh]">
             <div className="bg-[#E53E3E] text-white p-4 flex justify-between items-center">
-              <h3 className="font-bold flex items-center gap-2"><Ban size={18} /> Cancelar entrega</h3>
-              <button onClick={() => setCanceling(null)} className="text-red-100 hover:text-white"><X size={20} /></button>
+              <h3 className="font-bold flex items-center gap-2"><Ban size={18} /> Justificar cancelamento</h3>
+              <button onClick={closeCancelModal} className="text-red-100 hover:text-white"><X size={20} /></button>
             </div>
-            <div className="p-5 space-y-3">
-              <p className="text-sm text-gray-700">
-                Cancelar a entrega de <span className="font-bold">{canceling.customer.name}</span>?
-              </p>
+            <div className="p-5 space-y-4 overflow-y-auto">
+              <div className="bg-gray-50 border border-gray-200 rounded-lg p-3">
+                <p className="text-[11px] font-semibold text-gray-500 uppercase">Entrega #{canceling.id.substring(0, 5)}</p>
+                <p className="text-sm font-bold text-gray-800 mt-0.5">{canceling.customer.name}</p>
+                <p className="text-xs text-gray-500">{formatDestination(canceling.customer)}</p>
+              </div>
+
               {canceling.startedAt && (
                 <p className="text-xs font-semibold text-[#9A3412] bg-[#FFF3E0] border border-[#FFE0B2] rounded-lg p-2.5">
-                  Esta entrega já saiu com o motorista. Ele deixará de ver a entrega no app.
+                  Esta entrega já saiu com o motorista. Ao confirmar, ela sumirá do app dele.
                 </p>
               )}
-              <input
-                type="text"
-                value={cancelReason}
-                onChange={e => setCancelReason(e.target.value)}
-                placeholder="Motivo (opcional): cliente desistiu, endereço errado..."
-                className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#E53E3E]"
-              />
-              <div className="flex gap-2">
-                <button onClick={() => setCanceling(null)} className="flex-1 py-2.5 rounded-lg border border-gray-300 text-sm font-semibold text-gray-600 hover:bg-gray-50">Voltar</button>
-                <button onClick={handleConfirmCancel} disabled={savingCancel} className="flex-1 py-2.5 rounded-lg bg-[#E53E3E] text-white text-sm font-bold hover:bg-red-700 disabled:opacity-50">
-                  {savingCancel ? 'Cancelando...' : 'Cancelar entrega'}
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-2">
+                  Selecione o motivo do cancelamento *
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {CANCEL_REASONS.map(preset => {
+                    const active = selectedCancelPreset === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setSelectedCancelPreset(active ? '' : preset);
+                          setCancelError('');
+                        }}
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
+                          active
+                            ? 'bg-[#E53E3E] border-[#E53E3E] text-white'
+                            : 'bg-white border-gray-300 text-gray-700 hover:bg-red-50 hover:border-red-300'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1.5">
+                  {selectedCancelPreset && selectedCancelPreset !== OTHER_REASON
+                    ? 'Detalhes adicionais (opcional)'
+                    : 'Descreva o motivo *'}
+                </label>
+                <textarea
+                  value={cancelReason}
+                  onChange={e => {
+                    setCancelReason(e.target.value);
+                    setCancelError('');
+                  }}
+                  maxLength={250}
+                  placeholder={
+                    selectedCancelPreset && selectedCancelPreset !== OTHER_REASON
+                      ? 'Ex: cliente ligou pedindo para cancelar...'
+                      : 'Explique o que aconteceu (mínimo 5 caracteres)...'
+                  }
+                  className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#E53E3E] focus:ring-1 focus:ring-[#E53E3E] resize-none h-24"
+                />
+                <div className="flex justify-between items-center mt-1">
+                  <span className="text-[11px] text-gray-400">
+                    Essa justificativa fica registrada para o administrador.
+                  </span>
+                  <span className="text-[11px] text-gray-400">{cancelReason.length}/250</span>
+                </div>
+              </div>
+
+              {cancelError && (
+                <p className="text-xs font-semibold text-[#E53E3E] bg-red-50 border border-red-200 rounded-lg p-2.5">
+                  {cancelError}
+                </p>
+              )}
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={closeCancelModal}
+                  disabled={savingCancel}
+                  className="flex-1 py-2.5 rounded-lg border border-gray-300 text-sm font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+                >
+                  Voltar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmCancel}
+                  disabled={!canConfirmCancel}
+                  className="flex-1 py-2.5 rounded-lg bg-[#E53E3E] text-white text-sm font-bold hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                  {savingCancel ? 'Cancelando...' : 'Confirmar cancelamento'}
                 </button>
               </div>
             </div>

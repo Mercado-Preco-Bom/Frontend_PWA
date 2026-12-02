@@ -1,10 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, Circle, Loader2, MapPin, Package, Phone, FileText, Timer, Truck } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Ban, CheckCircle2, Circle, FileText, Loader2, MapPin, Package, Phone, Timer, Truck } from 'lucide-react';
 import { PaymentPanel } from '../../components/ui/PaymentBadges';
 import type { PaymentInfo } from '../../components/ui/PaymentBadges';
 import type { HistoryFilters } from './index';
+import { MarketBadge } from '../../components/ui/MarketBadge';
+
+interface DeliveryAttempt {
+  id: string;
+  action: string;
+  reason: string;
+  photoUrl?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  createdAt: string;
+  driver?: { id: string; name: string } | null;
+}
 
 interface DetailDelivery extends PaymentInfo {
   id: string;
@@ -21,6 +33,7 @@ interface DetailDelivery extends PaymentInfo {
   startLongitude?: number | null;
   endLatitude?: number | null;
   endLongitude?: number | null;
+  attempts?: DeliveryAttempt[];
   customer: {
     name: string;
     phone?: string | null;
@@ -30,6 +43,7 @@ interface DetailDelivery extends PaymentInfo {
     reference?: string | null;
   };
   driver: { id: string; name: string } | null;
+  market?: { id: string; name: string } | null;
 }
 
 interface DetailLocationState {
@@ -43,6 +57,7 @@ interface TimelineStep {
   at: string | null;
   note: string | null;
   done: boolean;
+  variant?: 'default' | 'warning' | 'danger';
 }
 
 const formatClockWithSeconds = (iso: string) =>
@@ -62,6 +77,7 @@ const formatSpan = (fromIso: string, toIso: string) => {
 
 const getStatusBadge = (delivery: DetailDelivery) => {
   if (delivery.status === 'CANCELED') return { label: 'Cancelada', cls: 'bg-red-50 text-red-700 border border-red-200' };
+  if (delivery.status === 'POSTPONED') return { label: 'Adiada', cls: 'bg-orange-50 text-orange-800 border border-orange-200' };
   if (delivery.status === 'DELIVERED') return { label: 'Entregue', cls: 'bg-green-50 text-green-700 border border-green-200' };
   if (delivery.status === 'IN_TRANSIT' && delivery.startedAt) return { label: 'Em rota', cls: 'bg-[#1A4B9F] text-white' };
   if (delivery.status === 'IN_TRANSIT') return { label: 'Aguardando saída', cls: 'bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]' };
@@ -69,13 +85,13 @@ const getStatusBadge = (delivery: DetailDelivery) => {
 };
 
 const buildTimeline = (delivery: DetailDelivery): TimelineStep[] => {
-  const { createdAt, assignedAt, startedAt, finishedAt, driver } = delivery;
+  const { createdAt, assignedAt, startedAt, finishedAt, canceledAt, cancelReason, driver, status, attempts } = delivery;
 
   let assignedNote: string | null = 'Ainda sem motorista';
   if (driver && assignedAt) assignedNote = `Esperou ${formatSpan(createdAt, assignedAt)} no caixa`;
   else if (driver) assignedNote = 'Horário da atribuição não registrado';
 
-  return [
+  const steps: TimelineStep[] = [
     {
       key: 'created',
       title: 'Pedido registrado no caixa',
@@ -90,21 +106,52 @@ const buildTimeline = (delivery: DetailDelivery): TimelineStep[] => {
       note: assignedNote,
       done: Boolean(driver),
     },
-    {
-      key: 'started',
-      title: 'Motorista iniciou a entrega',
-      at: startedAt,
-      note: startedAt && assignedAt ? `Saiu ${formatSpan(assignedAt, startedAt)} após a atribuição` : null,
-      done: Boolean(startedAt),
-    },
-    {
-      key: 'finished',
-      title: 'Entrega concluída',
-      at: finishedAt,
-      note: finishedAt && startedAt ? `${formatSpan(startedAt, finishedAt)} em rota` : null,
-      done: Boolean(finishedAt),
-    },
   ];
+
+  const orderedAttempts = [...(attempts ?? [])].sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+  );
+
+  orderedAttempts.forEach((attempt, index) => {
+    steps.push({
+      key: `attempt-${attempt.id}`,
+      title: `Tentativa #${index + 1} adiada${attempt.driver ? ` por ${attempt.driver.name}` : ''}`,
+      at: attempt.createdAt,
+      note: `Motivo: ${attempt.reason}`,
+      done: true,
+      variant: 'warning',
+    });
+  });
+
+  if (status === 'CANCELED') {
+    steps.push({
+      key: 'canceled',
+      title: 'Entrega cancelada',
+      at: canceledAt ?? null,
+      note: cancelReason ? `Motivo: ${cancelReason}` : 'Motivo não informado',
+      done: true,
+      variant: 'danger',
+    });
+    return steps;
+  }
+
+  steps.push({
+    key: 'started',
+    title: 'Motorista iniciou a entrega',
+    at: startedAt,
+    note: startedAt && assignedAt ? `Saiu ${formatSpan(assignedAt, startedAt)} após a atribuição` : null,
+    done: Boolean(startedAt),
+  });
+
+  steps.push({
+    key: 'finished',
+    title: 'Entrega concluída',
+    at: finishedAt,
+    note: finishedAt && startedAt ? `${formatSpan(startedAt, finishedAt)} em rota` : null,
+    done: Boolean(finishedAt),
+  });
+
+  return steps;
 };
 
 const hasPoint = (lat?: number | null, lng?: number | null) =>
@@ -133,7 +180,7 @@ export function DeliveryDetail() {
       try {
         const response = await axios.get(`${API_URL}/deliveries`);
         const list: DetailDelivery[] = Array.isArray(response.data) ? response.data : [];
-        setDelivery(list.find(d => d.id === id) ?? null);
+        setDelivery(list.find((d) => d.id === id) ?? null);
       } catch {}
     } finally {
       setLoading(false);
@@ -189,6 +236,7 @@ export function DeliveryDetail() {
   const address = [customer.street, customer.number].filter(Boolean).join(', ');
   const showStartPoint = hasPoint(delivery.startLatitude, delivery.startLongitude);
   const showEndPoint = hasPoint(delivery.endLatitude, delivery.endLongitude);
+  const attempts = delivery.attempts ?? [];
 
   return (
     <div className="max-w-3xl w-full mx-auto flex flex-col gap-5 pb-8">
@@ -199,7 +247,10 @@ export function DeliveryDetail() {
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
         <div className="flex items-start justify-between gap-3 mb-3">
-          <h2 className="text-lg font-bold text-[#1A4B9F] uppercase">{customer.name}</h2>
+          <div className="flex flex-col gap-1.5">
+            <h2 className="text-lg font-bold text-[#1A4B9F] uppercase">{customer.name}</h2>
+            <MarketBadge name={delivery.market?.name} className="w-fit" />
+          </div>
           <span className="text-[10px] text-gray-400"># {delivery.id.substring(0, 5)}</span>
         </div>
 
@@ -255,6 +306,55 @@ export function DeliveryDetail() {
         </div>
       </div>
 
+      {attempts.length > 0 && (
+        <div className="bg-white rounded-xl shadow-sm border border-orange-200 p-5">
+          <h3 className="text-xs font-bold text-orange-800 uppercase tracking-wider mb-4 flex items-center gap-1.5">
+            <AlertTriangle size={14} /> Adiamentos registrados ({attempts.length})
+          </h3>
+          <div className="space-y-3">
+            {attempts.map((attempt) => {
+              const hasAttemptPoint = hasPoint(attempt.latitude, attempt.longitude);
+              return (
+                <div
+                  key={attempt.id}
+                  className="rounded-xl border border-orange-200 bg-orange-50/70 p-4 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-orange-100 text-orange-800">
+                      Adiada pelo motorista
+                    </span>
+                    <span className="text-xs text-gray-500 font-semibold">
+                      {formatClockWithSeconds(attempt.createdAt)} · {formatFullDate(attempt.createdAt)}
+                    </span>
+                  </div>
+
+                  <p className="text-sm font-semibold text-gray-800">
+                    Motivo: <span className="font-normal">{attempt.reason}</span>
+                  </p>
+
+                  {attempt.driver && (
+                    <p className="text-xs text-gray-600">
+                      Motorista: <span className="font-semibold">{attempt.driver.name}</span>
+                    </p>
+                  )}
+
+                  {hasAttemptPoint && (
+                    <a
+                      href={`https://www.google.com/maps?q=${attempt.latitude},${attempt.longitude}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A4B9F] bg-white border border-blue-200 hover:bg-blue-50 px-3 py-1 rounded-full transition-colors"
+                    >
+                      <MapPin size={12} /> Ver local da tentativa no mapa
+                    </a>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <PaymentPanel delivery={delivery} />
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
@@ -271,16 +371,42 @@ export function DeliveryDetail() {
           {steps.map((step, index) => (
             <li key={step.key} className="relative pl-10 pb-6 last:pb-0">
               {index < steps.length - 1 && (
-                <span className={`absolute left-[13px] top-7 bottom-0 w-0.5 ${step.done ? 'bg-green-200' : 'bg-gray-200'}`} />
+                <span
+                  className={`absolute left-[13px] top-7 bottom-0 w-0.5 ${
+                    step.variant === 'danger'
+                      ? 'bg-red-200'
+                      : step.variant === 'warning'
+                        ? 'bg-orange-200'
+                        : step.done
+                          ? 'bg-green-200'
+                          : 'bg-gray-200'
+                  }`}
+                />
               )}
               <span className="absolute left-0 top-0">
-                {step.done ? (
+                {step.variant === 'danger' ? (
+                  <Ban size={28} className="text-[#E53E3E]" />
+                ) : step.variant === 'warning' ? (
+                  <AlertTriangle size={28} className="text-orange-500" />
+                ) : step.done ? (
                   <CheckCircle2 size={28} className="text-green-600" />
                 ) : (
                   <Circle size={28} className="text-gray-300" />
                 )}
               </span>
-              <p className={`text-sm font-bold ${step.done ? 'text-gray-800' : 'text-gray-400'}`}>{step.title}</p>
+              <p
+                className={`text-sm font-bold ${
+                  step.variant === 'danger'
+                    ? 'text-red-700'
+                    : step.variant === 'warning'
+                      ? 'text-orange-800'
+                      : step.done
+                        ? 'text-gray-800'
+                        : 'text-gray-400'
+                }`}
+              >
+                {step.title}
+              </p>
               {step.at ? (
                 <p className="text-xs text-gray-600 font-semibold mt-0.5">
                   {formatClockWithSeconds(step.at)} · {formatFullDate(step.at)}
@@ -288,7 +414,19 @@ export function DeliveryDetail() {
               ) : (
                 !step.done && <p className="text-xs text-gray-400 mt-0.5">Aguardando</p>
               )}
-              {step.note && <p className="text-xs text-gray-500 mt-0.5">{step.note}</p>}
+              {step.note && (
+                <p
+                  className={`text-xs mt-0.5 ${
+                    step.variant === 'danger'
+                      ? 'text-red-600 font-medium'
+                      : step.variant === 'warning'
+                        ? 'text-orange-700 font-medium'
+                        : 'text-gray-500'
+                  }`}
+                >
+                  {step.note}
+                </p>
+              )}
             </li>
           ))}
         </ol>
