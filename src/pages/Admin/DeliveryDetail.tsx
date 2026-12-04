@@ -313,43 +313,69 @@ export function DeliveryDetail() {
           </h3>
           <div className="space-y-3">
             {attempts.map((attempt) => {
-              const hasAttemptPoint = hasPoint(attempt.latitude, attempt.longitude);
-              return (
-                <div
-                  key={attempt.id}
-                  className="rounded-xl border border-orange-200 bg-orange-50/70 p-4 space-y-2"
-                >
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-orange-100 text-orange-800">
-                      Adiada pelo motorista
-                    </span>
-                    <span className="text-xs text-gray-500 font-semibold">
-                      {formatClockWithSeconds(attempt.createdAt)} · {formatFullDate(attempt.createdAt)}
-                    </span>
-                  </div>
+                          const hasAttemptPoint = hasPoint(attempt.latitude, attempt.longitude);
+                          const isCancelAttempt = attempt.action === 'CANCELED';
+                          return (
+                            <div
+                              key={attempt.id}
+                              className={`rounded-xl border p-4 space-y-2 ${
+                                isCancelAttempt
+                                  ? 'border-red-200 bg-red-50/70'
+                                  : 'border-orange-200 bg-orange-50/70'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span
+                                  className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                                    isCancelAttempt
+                                      ? 'bg-red-100 text-red-800'
+                                      : 'bg-orange-100 text-orange-800'
+                                  }`}
+                                >
+                                  {isCancelAttempt ? 'Cancelada pelo motorista' : 'Adiada pelo motorista'}
+                                </span>
+                                <span className="text-xs text-gray-500 font-semibold">
+                                  {formatClockWithSeconds(attempt.createdAt)} · {formatFullDate(attempt.createdAt)}
+                                </span>
+                              </div>
 
-                  <p className="text-sm font-semibold text-gray-800">
-                    Motivo: <span className="font-normal">{attempt.reason}</span>
-                  </p>
+                              <p className="text-sm font-semibold text-gray-800">
+                                Motivo: <span className="font-normal">{attempt.reason}</span>
+                              </p>
 
-                  {attempt.driver && (
-                    <p className="text-xs text-gray-600">
-                      Motorista: <span className="font-semibold">{attempt.driver.name}</span>
-                    </p>
-                  )}
+                              {attempt.driver && (
+                                <p className="text-xs text-gray-600">
+                                  Motorista: <span className="font-semibold">{attempt.driver.name}</span>
+                                </p>
+                              )}
 
-                  {hasAttemptPoint && (
-                    <a
-                      href={`https://www.google.com/maps?q=${attempt.latitude},${attempt.longitude}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A4B9F] bg-white border border-blue-200 hover:bg-blue-50 px-3 py-1 rounded-full transition-colors"
-                    >
-                      <MapPin size={12} /> Ver local da tentativa no mapa
-                    </a>
-                  )}
-                </div>
-              );
+                              {attempt.photoUrl && (
+                                <div className="pt-1">
+                                  <a href={attempt.photoUrl} target="_blank" rel="noreferrer" className="block w-fit">
+                                    <img
+                                      src={attempt.photoUrl}
+                                      alt="Foto registrada no local"
+                                      className="max-h-56 rounded-lg border border-gray-200 object-cover hover:opacity-95 transition-opacity"
+                                    />
+                                  </a>
+                                  <span className="text-[11px] text-gray-500">
+                                    Clique na imagem para abrir em tamanho real
+                                  </span>
+                                </div>
+                              )}
+
+                              {hasAttemptPoint && (
+                                <a
+                                  href={`https://www.google.com/maps?q=${attempt.latitude},${attempt.longitude}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A4B9F] bg-white border border-blue-200 hover:bg-blue-50 px-3 py-1 rounded-full transition-colors"
+                                >
+                                  <MapPin size={12} /> Ver local da ocorrência no mapa
+                                </a>
+                              )}
+                            </div>
+                          );
             })}
           </div>
         </div>
