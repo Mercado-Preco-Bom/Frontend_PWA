@@ -114,6 +114,13 @@ const isSameDay = (isoString: string, nowMs: number) =>
 const formatShortDate = (isoString: string) =>
   new Date(isoString).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
 
+const formatInputDateLabel = (ymd: string) => {
+  if (!ymd) return '-';
+  const parts = ymd.split('-');
+  if (parts.length !== 3) return ymd;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+};
+
 const formatTime = (isoString?: string | null) => {
   if (!isoString) return '-';
   return new Date(isoString).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
@@ -161,6 +168,15 @@ const defaultHistoryFilters = (): HistoryFilters => {
   return { startDate: toInputDate(start), endDate: toInputDate(end), driver: 'ALL', status: 'ALL', search: '' };
 };
 
+const statusLabelMap: Record<string, string> = {
+  ALL: 'Todas',
+  PENDING: 'Pendentes',
+  IN_TRANSIT: 'Em andamento',
+  POSTPONED: 'Adiadas',
+  DELIVERED: 'Entregues',
+  CANCELED: 'Canceladas',
+};
+
 const roleToFormValue = (role: string) => {
   if (role === 'CASHIER' || role === 'CAIXA') return 'CAIXA';
   if (role === 'DRIVER' || role === 'MOTORISTA') return 'MOTORISTA';
@@ -176,6 +192,7 @@ const normalizeUserRole = (role: string) => {
 interface AdminLocationState {
   openHistory?: boolean;
   filters?: HistoryFilters;
+  dashboardFilters?: HistoryFilters | null;
 }
 
 export function Admin() {
@@ -216,36 +233,88 @@ export function Admin() {
 
   const [historyData, setHistoryData] = useState<DashboardDelivery[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyTouched, setHistoryTouched] = useState(false);
   const [filters, setFilters] = useState<HistoryFilters>(
-    () => restoredState.current?.filters ?? defaultHistoryFilters()
+    () => restoredState.current?.filters ?? restoredState.current?.dashboardFilters ?? defaultHistoryFilters()
+  );
+  const [dashboardFilters, setDashboardFilters] = useState<HistoryFilters | null>(
+    () => restoredState.current?.dashboardFilters ?? null
   );
   const [unassigned, setUnassigned] = useState<DashboardDelivery[]>([]);
   const [tripDriver, setTripDriver] = useState('ALL');
 
   const API_URL = import.meta.env.VITE_API_URL;
 
-  useEffect(() => {
-    async function fetchDashboard() {
-      try {
-        const response = await axios.get(`${API_URL}/admin/dashboard`, { params: { marketId: selectedMarket } });
-        setData(response.data);
-      } catch (error) {} finally { setLoading(false); }
+  const fetchDashboard = useCallback(async () => {
+    try {
+      const params: Record<string, string> = { marketId: selectedMarket };
+      if (dashboardFilters) {
+        if (dashboardFilters.startDate) params.startDate = dashboardFilters.startDate;
+        if (dashboardFilters.endDate) params.endDate = dashboardFilters.endDate;
+        if (dashboardFilters.driver && dashboardFilters.driver !== 'ALL') {
+          params.driverId = dashboardFilters.driver;
+        }
+        if (dashboardFilters.status && dashboardFilters.status !== 'ALL') {
+          params.status = dashboardFilters.status;
+        }
+        if (dashboardFilters.search.trim()) {
+          params.search = dashboardFilters.search.trim();
+        }
+      }
+      const response = await axios.get(`${API_URL}/admin/dashboard`, { params });
+      setData(response.data);
+    } catch {} finally {
+      setLoading(false);
     }
+  }, [API_URL, selectedMarket, dashboardFilters]);
+
+  useEffect(() => {
     fetchDashboard();
     const interval = setInterval(fetchDashboard, 5000);
     const clock = setInterval(() => setNow(Date.now()), 15000);
 
     return () => { clearInterval(interval); clearInterval(clock); };
-  }, [API_URL, selectedMarket]);
+  }, [fetchDashboard]);
 
   useEffect(() => {
     async function fetchUnassigned() {
       try {
         const response = await axios.get(`${API_URL}/deliveries`, { params: { marketId: selectedMarket } });
         const list: DashboardDelivery[] = Array.isArray(response.data) ? response.data : [];
+
+        const startMs = dashboardFilters?.startDate
+          ? new Date(`${dashboardFilters.startDate}T00:00:00.000-03:00`).getTime()
+          : null;
+        const endMs = dashboardFilters?.endDate
+          ? new Date(`${dashboardFilters.endDate}T23:59:59.999-03:00`).getTime()
+          : null;
+        const filterSearch = dashboardFilters?.search.trim().toLowerCase() ?? '';
+
         setUnassigned(
           list
-            .filter(d => !d.driver && d.status !== 'DELIVERED' && d.status !== 'CANCELED')
+            .filter((d) => {
+              if (d.driver) return false;
+              if (!dashboardFilters) {
+                return d.status !== 'DELIVERED' && d.status !== 'CANCELED';
+              }
+              if (dashboardFilters.driver !== 'ALL' && dashboardFilters.driver !== 'NONE') {
+                return false;
+              }
+              if (dashboardFilters.status !== 'ALL' && d.status !== dashboardFilters.status) {
+                return false;
+              }
+              const createdMs = new Date(d.createdAt).getTime();
+              if (startMs && createdMs < startMs) return false;
+              if (endMs && createdMs > endMs) return false;
+              if (filterSearch) {
+                const match =
+                  d.customer.name.toLowerCase().includes(filterSearch) ||
+                  (d.customer.neighborhood?.toLowerCase().includes(filterSearch) ?? false) ||
+                  (d.market?.name?.toLowerCase().includes(filterSearch) ?? false);
+                if (!match) return false;
+              }
+              return true;
+            })
             .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
         );
       } catch {}
@@ -253,7 +322,7 @@ export function Admin() {
     fetchUnassigned();
     const interval = setInterval(fetchUnassigned, 5000);
     return () => clearInterval(interval);
-  }, [API_URL, selectedMarket]);
+  }, [API_URL, selectedMarket, dashboardFilters]);
 
   const fetchMarkets = useCallback(async () => {
     try {
@@ -569,23 +638,68 @@ export function Admin() {
   }, [API_URL, selectedMarket]);
 
   const fetchHistory = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+    if (e) {
+      e.preventDefault();
+      setHistoryTouched(true);
+    }
     return loadHistory(filters);
+  };
+
+  const openHistoryModal = () => {
+    setHistoryTouched(false);
+    setShowHistoryModal(true);
+    loadHistory(filters);
+  };
+
+  const applyFiltersToDashboard = (nextFilters: HistoryFilters) => {
+    setDashboardFilters({ ...nextFilters });
+    if (nextFilters.driver && nextFilters.driver !== 'ALL' && nextFilters.driver !== 'NONE') {
+      setTripDriver(nextFilters.driver);
+    } else {
+      setTripDriver('ALL');
+    }
+    setSelectedDeliveryId(null);
+    setShowHistoryModal(false);
+  };
+
+  const closeHistoryModal = () => {
+    if (historyTouched) {
+      applyFiltersToDashboard(filters);
+      return;
+    }
+    setShowHistoryModal(false);
+  };
+
+  const clearDashboardFilters = () => {
+    setDashboardFilters(null);
+    setTripDriver('ALL');
+    setSelectedDeliveryId(null);
   };
 
   useEffect(() => {
     const restored = restoredState.current;
-    if (!restored?.openHistory) return;
+    if (!restored?.openHistory && restored?.dashboardFilters === undefined) return;
     restoredState.current = null;
-    loadHistory(restored.filters ?? defaultHistoryFilters());
+    if (restored.openHistory) {
+      loadHistory(restored.filters ?? defaultHistoryFilters());
+    }
     navigate(location.pathname, { replace: true, state: null });
   }, [loadHistory, navigate, location.pathname]);
 
-  const updateFilter = <K extends keyof HistoryFilters>(key: K, value: HistoryFilters[K]) =>
+  const updateFilter = <K extends keyof HistoryFilters>(key: K, value: HistoryFilters[K]) => {
+    setHistoryTouched(true);
     setFilters(prev => ({ ...prev, [key]: value }));
+  };
 
   const goToDetails = (deliveryId: string, fromHistory = false) =>
-    navigate(`/admin/entrega/${deliveryId}`, fromHistory ? { state: { from: 'history', filters } } : undefined);
+    navigate(
+      `/admin/entrega/${deliveryId}`,
+      fromHistory
+        ? { state: { from: 'history', filters, dashboardFilters } }
+        : dashboardFilters
+          ? { state: { from: 'dashboard', dashboardFilters } }
+          : undefined
+    );
 
   const getTripsByDriver = (): Record<string, TripView[]> => {
     if (!data) return {};
@@ -595,7 +709,8 @@ export function Admin() {
 
     const byDriver: Record<string, { name: string; deliveries: DashboardDelivery[] }> = {};
     data.history.forEach(d => {
-      if (!d.driver || d.status === 'CANCELED') return;
+      if (!d.driver) return;
+      if (d.status === 'CANCELED' && dashboardFilters?.status !== 'CANCELED') return;
       if (tripDriver !== 'ALL' && d.driver.id !== tripDriver) return;
       if (!byDriver[d.driver.id]) byDriver[d.driver.id] = { name: d.driver.name, deliveries: [] };
       byDriver[d.driver.id].deliveries.push(d);
@@ -743,12 +858,23 @@ export function Admin() {
   const totalPaid = filteredHistory.filter(h => h.isPaid).reduce((sum, h) => sum + (h.amount ?? 0), 0);
   const totalToCollect = filteredHistory.filter(h => !h.isPaid).reduce((sum, h) => sum + (h.amount ?? 0), 0);
 
+  const activeDriverFilterName =
+    dashboardFilters && dashboardFilters.driver !== 'ALL'
+      ? dashboardFilters.driver === 'NONE'
+        ? 'Sem motorista'
+        : data.drivers.find(d => d.id === dashboardFilters.driver)?.name ??
+          historyDriverNames[dashboardFilters.driver] ??
+          'Motorista selecionado'
+      : null;
+
   return (
     <div className="flex flex-col gap-6 h-full pb-8">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h2 className="text-xl sm:text-2xl font-bold text-[#1A4B9F]">Gestão de Entregas</h2>
-          <p className="text-xs sm:text-sm text-gray-500 mt-1">Monitoramento em tempo real</p>
+          <p className="text-xs sm:text-sm text-gray-500 mt-1">
+            {dashboardFilters ? 'Exibindo período filtrado' : 'Monitoramento em tempo real'}
+          </p>
         </div>
         <div className="flex items-center gap-3 flex-wrap">
           <div className="flex items-center gap-1.5 bg-white border border-gray-200 rounded-full pl-3 pr-1 py-0.5 shadow-sm">
@@ -778,7 +904,7 @@ export function Admin() {
             <User size={14} /> Clientes
           </button>
           <button
-            onClick={() => { setShowHistoryModal(true); fetchHistory(); }}
+            onClick={openHistoryModal}
             className="flex items-center gap-2 bg-green-600 text-white px-4 py-1.5 rounded-full text-xs font-semibold shadow-sm hover:bg-green-700 transition-colors"
           >
             <Calendar size={14} /> Histórico Filtrado
@@ -796,11 +922,56 @@ export function Admin() {
         </div>
       </div>
 
+      {dashboardFilters && (
+        <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 flex-wrap text-xs text-blue-950">
+            <Calendar size={16} className="text-[#1A4B9F] shrink-0" />
+            <span className="font-bold">Filtro ativo na tela principal:</span>
+            <span className="bg-white border border-blue-200 px-2.5 py-0.5 rounded-full font-semibold">
+              {formatInputDateLabel(dashboardFilters.startDate)} até {formatInputDateLabel(dashboardFilters.endDate)}
+            </span>
+            {activeDriverFilterName && (
+              <span className="bg-white border border-blue-200 px-2.5 py-0.5 rounded-full font-semibold">
+                Motorista: {activeDriverFilterName}
+              </span>
+            )}
+            {dashboardFilters.status !== 'ALL' && (
+              <span className="bg-white border border-blue-200 px-2.5 py-0.5 rounded-full font-semibold">
+                Situação: {statusLabelMap[dashboardFilters.status] ?? dashboardFilters.status}
+              </span>
+            )}
+            {dashboardFilters.search.trim() && (
+              <span className="bg-white border border-blue-200 px-2.5 py-0.5 rounded-full font-semibold">
+                Busca: "{dashboardFilters.search.trim()}"
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={openHistoryModal}
+              className="text-xs font-semibold text-[#1A4B9F] bg-white border border-blue-200 hover:bg-blue-100 px-3 py-1.5 rounded-lg transition-colors"
+            >
+              Alterar filtro
+            </button>
+            <button
+              type="button"
+              onClick={clearDashboardFilters}
+              className="text-xs font-bold text-white bg-[#1A4B9F] hover:bg-blue-800 px-3 py-1.5 rounded-lg transition-colors"
+            >
+              Limpar filtro (tempo real)
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 sm:gap-4">
         <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex flex-col justify-center">
           <Package size={20} className="text-indigo-600 mb-2" />
           <span className="text-2xl font-bold text-gray-800">{data.metrics.totalToday}</span>
-          <span className="text-[10px] sm:text-xs text-gray-400 font-medium mt-1">Entregas do dia</span>
+          <span className="text-[10px] sm:text-xs text-gray-400 font-medium mt-1">
+            {dashboardFilters ? 'Entregas no período' : 'Entregas do dia'}
+          </span>
         </div>
         <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex flex-col justify-center">
           <CheckCircle2 size={20} className="text-green-500 mb-2" />
@@ -914,7 +1085,9 @@ export function Admin() {
         </div>
 
         {unassigned.length === 0 ? (
-          <p className="text-sm text-gray-400">Todas as entregas abertas já têm motorista.</p>
+          <p className="text-sm text-gray-400">
+            {dashboardFilters ? 'Nenhuma entrega sem motorista para o filtro selecionado.' : 'Todas as entregas abertas já têm motorista.'}
+          </p>
         ) : (
           <div className="space-y-2">
             {unassigned.map(d => (
@@ -949,7 +1122,9 @@ export function Admin() {
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5 overflow-hidden flex flex-col">
         <div className="flex items-center justify-between mb-5 flex-wrap gap-2">
           <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider">
-            Relatório de Viagens e Entregas (Hoje e Em Aberto)
+            {dashboardFilters
+              ? 'Relatório de Viagens e Entregas (Período Filtrado)'
+              : 'Relatório de Viagens e Entregas (Hoje e Em Aberto)'}
           </h3>
           <div className="flex items-center gap-2 flex-wrap">
             <select
@@ -975,7 +1150,9 @@ export function Admin() {
         </div>
 
         {Object.keys(viagensAgrupadas).length === 0 ? (
-          <p className="text-sm text-gray-400 text-center py-6">Nenhuma entrega registrada hoje.</p>
+          <p className="text-sm text-gray-400 text-center py-6">
+            {dashboardFilters ? 'Nenhuma entrega encontrada para o filtro selecionado.' : 'Nenhuma entrega registrada hoje.'}
+          </p>
         ) : (
           <div className="space-y-6">
             {Object.entries(viagensAgrupadas).map(([driverName, viagens]) => (
@@ -1041,6 +1218,12 @@ export function Admin() {
                           if (entrega.status === 'DELIVERED') {
                             tagClass = 'bg-green-50 text-green-700 border border-green-100';
                             tagText = `Entregue às ${horaFim}`;
+                          } else if (entrega.status === 'CANCELED') {
+                            tagClass = 'bg-red-50 text-red-700 border border-red-100';
+                            tagText = 'Cancelada';
+                          } else if (entrega.status === 'POSTPONED') {
+                            tagClass = 'bg-orange-50 text-orange-700 border border-orange-100';
+                            tagText = 'Adiada';
                           } else if (entrega.status === 'IN_TRANSIT' && entrega.startedAt) {
                             tagClass = 'bg-blue-50 text-blue-700 border border-blue-100';
                             tagText = 'Em rota';
@@ -1109,7 +1292,7 @@ export function Admin() {
 
             <div className="bg-[#1A4B9F] text-white p-4 flex justify-between items-center shrink-0">
               <h3 className="font-bold flex items-center gap-2"><Calendar size={18} /> Histórico de Entregas</h3>
-              <button onClick={() => setShowHistoryModal(false)} className="text-blue-200 hover:text-white"><X size={20} /></button>
+              <button onClick={closeHistoryModal} className="text-blue-200 hover:text-white"><X size={20} /></button>
             </div>
 
             <div className="p-4 bg-gray-50 border-b border-gray-100 shrink-0">
@@ -1124,6 +1307,13 @@ export function Admin() {
                 </div>
                 <button type="submit" disabled={loadingHistory} className="bg-[#1A4B9F] text-white px-6 py-2 rounded-lg text-sm font-bold shadow hover:bg-blue-800 disabled:opacity-50 h-[38px] w-full sm:w-auto">
                   {loadingHistory ? 'Buscando...' : 'Filtrar'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyFiltersToDashboard(filters)}
+                  className="bg-green-600 text-white px-5 py-2 rounded-lg text-sm font-bold shadow hover:bg-green-700 h-[38px] w-full sm:w-auto"
+                >
+                  Aplicar na tela principal
                 </button>
               </form>
 
@@ -1144,6 +1334,7 @@ export function Admin() {
                     <option value="ALL">Todas</option>
                     <option value="PENDING">Pendentes</option>
                     <option value="IN_TRANSIT">Em andamento</option>
+                    <option value="POSTPONED">Adiadas</option>
                     <option value="DELIVERED">Entregues</option>
                     <option value="CANCELED">Canceladas</option>
                   </select>
@@ -1204,6 +1395,8 @@ export function Admin() {
                             <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-green-50 text-green-700">Entregue às {formatTime(h.finishedAt)}</span>
                           ) : h.status === 'CANCELED' ? (
                             <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-red-50 text-red-700">Cancelada</span>
+                          ) : h.status === 'POSTPONED' ? (
+                            <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-orange-50 text-orange-700">Adiada</span>
                           ) : h.status === 'IN_TRANSIT' && h.startedAt ? (
                             <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-blue-50 text-blue-700">Em rota</span>
                           ) : h.status === 'IN_TRANSIT' ? (

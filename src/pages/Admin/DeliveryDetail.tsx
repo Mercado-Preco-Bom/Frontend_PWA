@@ -1,7 +1,20 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import axios from 'axios';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, Ban, CheckCircle2, Circle, FileText, Loader2, MapPin, Package, Phone, Timer, Truck } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Ban,
+  CheckCircle2,
+  Circle,
+  FileText,
+  Loader2,
+  MapPin,
+  Package,
+  Phone,
+  Timer,
+  Truck,
+} from 'lucide-react';
 import { PaymentPanel } from '../../components/ui/PaymentBadges';
 import type { PaymentInfo } from '../../components/ui/PaymentBadges';
 import type { HistoryFilters } from './index';
@@ -49,6 +62,7 @@ interface DetailDelivery extends PaymentInfo {
 interface DetailLocationState {
   from?: string;
   filters?: HistoryFilters;
+  dashboardFilters?: HistoryFilters | null;
 }
 
 interface TimelineStep {
@@ -76,16 +90,36 @@ const formatSpan = (fromIso: string, toIso: string) => {
 };
 
 const getStatusBadge = (delivery: DetailDelivery) => {
-  if (delivery.status === 'CANCELED') return { label: 'Cancelada', cls: 'bg-red-50 text-red-700 border border-red-200' };
-  if (delivery.status === 'POSTPONED') return { label: 'Adiada', cls: 'bg-orange-50 text-orange-800 border border-orange-200' };
-  if (delivery.status === 'DELIVERED') return { label: 'Entregue', cls: 'bg-green-50 text-green-700 border border-green-200' };
-  if (delivery.status === 'IN_TRANSIT' && delivery.startedAt) return { label: 'Em rota', cls: 'bg-[#1A4B9F] text-white' };
-  if (delivery.status === 'IN_TRANSIT') return { label: 'Aguardando saída', cls: 'bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]' };
+  if (delivery.status === 'CANCELED') {
+    return { label: 'Cancelada', cls: 'bg-red-50 text-red-700 border border-red-200' };
+  }
+  if (delivery.status === 'POSTPONED') {
+    return { label: 'Adiada', cls: 'bg-orange-50 text-orange-800 border border-orange-200' };
+  }
+  if (delivery.status === 'DELIVERED') {
+    return { label: 'Entregue', cls: 'bg-green-50 text-green-700 border border-green-200' };
+  }
+  if (delivery.status === 'IN_TRANSIT' && delivery.startedAt) {
+    return { label: 'Em rota', cls: 'bg-[#1A4B9F] text-white' };
+  }
+  if (delivery.status === 'IN_TRANSIT') {
+    return { label: 'Aguardando saída', cls: 'bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]' };
+  }
   return { label: 'Pendente', cls: 'bg-gray-100 text-gray-600 border border-gray-200' };
 };
 
 const buildTimeline = (delivery: DetailDelivery): TimelineStep[] => {
-  const { createdAt, assignedAt, startedAt, finishedAt, canceledAt, cancelReason, driver, status, attempts } = delivery;
+  const {
+    createdAt,
+    assignedAt,
+    startedAt,
+    finishedAt,
+    canceledAt,
+    cancelReason,
+    driver,
+    status,
+    attempts,
+  } = delivery;
 
   let assignedNote: string | null = 'Ainda sem motorista';
   if (driver && assignedAt) assignedNote = `Esperou ${formatSpan(createdAt, assignedAt)} no caixa`;
@@ -109,7 +143,7 @@ const buildTimeline = (delivery: DetailDelivery): TimelineStep[] => {
   ];
 
   const orderedAttempts = [...(attempts ?? [])].sort(
-    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
   );
 
   orderedAttempts.forEach((attempt, index) => {
@@ -164,38 +198,54 @@ export function DeliveryDetail() {
   const state = location.state as DetailLocationState | null;
 
   const [delivery, setDelivery] = useState<DetailDelivery | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(id));
 
   const API_URL = import.meta.env.VITE_API_URL;
 
-  const fetchDelivery = useCallback(async () => {
-    if (!id) {
-      setLoading(false);
-      return;
-    }
-    try {
-      const response = await axios.get(`${API_URL}/deliveries/${id}`);
-      setDelivery(response.data);
-    } catch {
-      try {
-        const response = await axios.get(`${API_URL}/deliveries`);
-        const list: DetailDelivery[] = Array.isArray(response.data) ? response.data : [];
-        setDelivery(list.find((d) => d.id === id) ?? null);
-      } catch {}
-    } finally {
-      setLoading(false);
-    }
-  }, [API_URL, id]);
-
   useEffect(() => {
-    fetchDelivery();
-    const interval = setInterval(fetchDelivery, 10000);
-    return () => clearInterval(interval);
-  }, [fetchDelivery]);
+      if (!id) return;
+
+      let active = true;
+
+      const loadDelivery = async () => {
+        try {
+          const response = await axios.get(`${API_URL}/deliveries/${id}`);
+          if (active) setDelivery(response.data);
+        } catch {
+          try {
+            const response = await axios.get(`${API_URL}/deliveries`);
+            const list: DetailDelivery[] = Array.isArray(response.data) ? response.data : [];
+            if (active) setDelivery(list.find((d) => d.id === id) ?? null);
+          } catch (error) {
+            console.error(error);
+          }
+        } finally {
+          if (active) setLoading(false);
+        }
+      };
+
+      void loadDelivery();
+      const interval = setInterval(() => {
+        void loadDelivery();
+      }, 10000);
+
+      return () => {
+        active = false;
+        clearInterval(interval);
+      };
+    }, [API_URL, id]);
 
   const handleBack = () => {
     if (state?.from === 'history') {
-      navigate('/admin', { state: { openHistory: true, filters: state.filters } });
+      navigate('/admin', {
+        state: {
+          openHistory: true,
+          filters: state.filters,
+          dashboardFilters: state.dashboardFilters ?? null,
+        },
+      });
+    } else if (state?.from === 'dashboard' && state.dashboardFilters) {
+      navigate('/admin', { state: { dashboardFilters: state.dashboardFilters } });
     } else {
       navigate('/admin');
     }
@@ -242,7 +292,9 @@ export function DeliveryDetail() {
     <div className="max-w-3xl w-full mx-auto flex flex-col gap-5 pb-8">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         {backButton}
-        <span className={`font-bold px-3 py-1.5 rounded-full text-xs ${badge.cls}`}>{badge.label}</span>
+        <span className={`font-bold px-3 py-1.5 rounded-full text-xs ${badge.cls}`}>
+          {badge.label}
+        </span>
       </div>
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
@@ -259,7 +311,9 @@ export function DeliveryDetail() {
             <MapPin size={16} className="text-[#E53E3E] mt-0.5 flex-shrink-0" />
             <span>
               {address || '—'}
-              {customer.neighborhood && <span className="text-gray-500"> — {customer.neighborhood}</span>}
+              {customer.neighborhood && (
+                <span className="text-gray-500"> — {customer.neighborhood}</span>
+              )}
             </span>
           </p>
           {customer.reference && (
@@ -268,7 +322,10 @@ export function DeliveryDetail() {
           <p className="flex items-center gap-2">
             <Phone size={16} className="text-gray-400 flex-shrink-0" />
             {customer.phone ? (
-              <a href={`tel:${customer.phone.replace(/\D/g, '')}`} className="text-[#1A4B9F] font-semibold hover:underline">
+              <a
+                href={`tel:${customer.phone.replace(/\D/g, '')}`}
+                className="text-[#1A4B9F] font-semibold hover:underline"
+              >
                 {customer.phone}
               </a>
             ) : (
@@ -289,7 +346,13 @@ export function DeliveryDetail() {
           </p>
           {delivery.status === 'CANCELED' && (
             <div className="bg-red-50 border border-red-100 p-3 rounded-lg mt-2 text-xs text-red-700 font-medium">
-              Entrega cancelada{delivery.canceledAt ? ` às ${new Date(delivery.canceledAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}
+              Entrega cancelada
+              {delivery.canceledAt
+                ? ` às ${new Date(delivery.canceledAt).toLocaleTimeString('pt-BR', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}`
+                : ''}
               {delivery.cancelReason ? ` — ${delivery.cancelReason}` : ''}
             </div>
           )}
@@ -313,69 +376,75 @@ export function DeliveryDetail() {
           </h3>
           <div className="space-y-3">
             {attempts.map((attempt) => {
-                          const hasAttemptPoint = hasPoint(attempt.latitude, attempt.longitude);
-                          const isCancelAttempt = attempt.action === 'CANCELED';
-                          return (
-                            <div
-                              key={attempt.id}
-                              className={`rounded-xl border p-4 space-y-2 ${
-                                isCancelAttempt
-                                  ? 'border-red-200 bg-red-50/70'
-                                  : 'border-orange-200 bg-orange-50/70'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2 flex-wrap">
-                                <span
-                                  className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
-                                    isCancelAttempt
-                                      ? 'bg-red-100 text-red-800'
-                                      : 'bg-orange-100 text-orange-800'
-                                  }`}
-                                >
-                                  {isCancelAttempt ? 'Cancelada pelo motorista' : 'Adiada pelo motorista'}
-                                </span>
-                                <span className="text-xs text-gray-500 font-semibold">
-                                  {formatClockWithSeconds(attempt.createdAt)} · {formatFullDate(attempt.createdAt)}
-                                </span>
-                              </div>
+              const hasAttemptPoint = hasPoint(attempt.latitude, attempt.longitude);
+              const isCancelAttempt = attempt.action === 'CANCELED';
+              return (
+                <div
+                  key={attempt.id}
+                  className={`rounded-xl border p-4 space-y-2 ${
+                    isCancelAttempt
+                      ? 'border-red-200 bg-red-50/70'
+                      : 'border-orange-200 bg-orange-50/70'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span
+                      className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                        isCancelAttempt
+                          ? 'bg-red-100 text-red-800'
+                          : 'bg-orange-100 text-orange-800'
+                      }`}
+                    >
+                      {isCancelAttempt ? 'Cancelada pelo motorista' : 'Adiada pelo motorista'}
+                    </span>
+                    <span className="text-xs text-gray-500 font-semibold">
+                      {formatClockWithSeconds(attempt.createdAt)} ·{' '}
+                      {formatFullDate(attempt.createdAt)}
+                    </span>
+                  </div>
 
-                              <p className="text-sm font-semibold text-gray-800">
-                                Motivo: <span className="font-normal">{attempt.reason}</span>
-                              </p>
+                  <p className="text-sm font-semibold text-gray-800">
+                    Motivo: <span className="font-normal">{attempt.reason}</span>
+                  </p>
 
-                              {attempt.driver && (
-                                <p className="text-xs text-gray-600">
-                                  Motorista: <span className="font-semibold">{attempt.driver.name}</span>
-                                </p>
-                              )}
+                  {attempt.driver && (
+                    <p className="text-xs text-gray-600">
+                      Motorista: <span className="font-semibold">{attempt.driver.name}</span>
+                    </p>
+                  )}
 
-                              {attempt.photoUrl && (
-                                <div className="pt-1">
-                                  <a href={attempt.photoUrl} target="_blank" rel="noreferrer" className="block w-fit">
-                                    <img
-                                      src={attempt.photoUrl}
-                                      alt="Foto registrada no local"
-                                      className="max-h-56 rounded-lg border border-gray-200 object-cover hover:opacity-95 transition-opacity"
-                                    />
-                                  </a>
-                                  <span className="text-[11px] text-gray-500">
-                                    Clique na imagem para abrir em tamanho real
-                                  </span>
-                                </div>
-                              )}
+                  {attempt.photoUrl && (
+                    <div className="pt-1">
+                      <a
+                        href={attempt.photoUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="block w-fit"
+                      >
+                        <img
+                          src={attempt.photoUrl}
+                          alt="Foto registrada no local"
+                          className="max-h-56 rounded-lg border border-gray-200 object-cover hover:opacity-95 transition-opacity"
+                        />
+                      </a>
+                      <span className="text-[11px] text-gray-500">
+                        Clique na imagem para abrir em tamanho real
+                      </span>
+                    </div>
+                  )}
 
-                              {hasAttemptPoint && (
-                                <a
-                                  href={`https://www.google.com/maps?q=${attempt.latitude},${attempt.longitude}`}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A4B9F] bg-white border border-blue-200 hover:bg-blue-50 px-3 py-1 rounded-full transition-colors"
-                                >
-                                  <MapPin size={12} /> Ver local da ocorrência no mapa
-                                </a>
-                              )}
-                            </div>
-                          );
+                  {hasAttemptPoint && (
+                    <a
+                      href={`https://www.google.com/maps?q=${attempt.latitude},${attempt.longitude}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A4B9F] bg-white border border-blue-200 hover:bg-blue-50 px-3 py-1 rounded-full transition-colors"
+                    >
+                      <MapPin size={12} /> Ver local da ocorrência no mapa
+                    </a>
+                  )}
+                </div>
+              );
             })}
           </div>
         </div>
@@ -385,7 +454,9 @@ export function DeliveryDetail() {
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
         <div className="flex items-center justify-between gap-3 mb-5 flex-wrap">
-          <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider">Linha do tempo</h3>
+          <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+            Linha do tempo
+          </h3>
           {delivery.finishedAt && (
             <span className="flex items-center gap-1.5 text-xs font-bold text-green-700 bg-green-50 border border-green-200 px-3 py-1 rounded-full">
               <Timer size={12} /> Tempo total: {formatSpan(delivery.createdAt, delivery.finishedAt)}
