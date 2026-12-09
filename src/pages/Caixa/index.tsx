@@ -1,13 +1,34 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import type { ReactNode } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import axios from 'axios';
-import { Search, Package, Plus, Minus, Clock, UserPlus, X, MapPin, Truck, WifiOff, FileText, CheckCircle2, Banknote, Pencil, Ban, Sprout, ChevronDown } from 'lucide-react';
+import {
+  Search,
+  Package,
+  Plus,
+  Minus,
+  Clock,
+  UserPlus,
+  X,
+  MapPin,
+  Truck,
+  WifiOff,
+  FileText,
+  CheckCircle2,
+  Banknote,
+  Pencil,
+  Ban,
+  Sprout,
+  ChevronDown,
+  Store,
+} from 'lucide-react';
 import { PaymentChips } from '../../components/ui/PaymentBadges';
 import { formatBRL, parseMoney } from '../../utils/money';
 
+type OrderOrigin = 'STORE' | 'DELIVERY';
+
 const CIDADES_VALE = [
   'Registro', 'Jacupiranga', 'Pariquera-Açu', 'Sete Barras', 'Juquiá',
-  'Cajati', 'Eldorado', 'Miracatu', 'Iguape', 'Cananéia', 'Ilha Comprida', 'Outra'
+  'Cajati', 'Eldorado', 'Miracatu', 'Iguape', 'Cananéia', 'Ilha Comprida', 'Outra',
 ];
 
 const BAIRROS_REGISTRO = [
@@ -16,7 +37,7 @@ const BAIRROS_REGISTRO = [
   'Jardim Eiji Matsumura', 'Jardim Hatori', 'Jardim Paulistano', 'Jardim Planalto',
   'Jardim São Conrado', 'Jardim São Paulo', 'Nosso Teto', 'Pedreira', 'Serrote',
   'Vila Cabral', 'Vila Flórida', 'Vila Nova', 'Vila Ponce', 'Vila Ribeirópolis',
-  'Vila Romão', 'Vila São Francisco', 'Vila Tupy', 'Votupoca'
+  'Vila Romão', 'Vila São Francisco', 'Vila Tupy', 'Votupoca',
 ];
 
 const CANCEL_REASONS = [
@@ -30,31 +51,56 @@ const CANCEL_REASONS = [
 const OTHER_REASON = 'Outro motivo';
 
 interface ViaCepResult {
-  cep: string; logradouro: string; complemento: string;
-  bairro: string; localidade: string; uf: string;
+  cep: string;
+  logradouro: string;
+  complemento: string;
+  bairro: string;
+  localidade: string;
+  uf: string;
 }
 
 interface Customer {
-  id: string; name: string; street?: string | null; number?: string | null;
-  neighborhood?: string; reference?: string; isRural?: boolean;
-  latitude?: number | null; longitude?: number | null;
+  id: string;
+  name: string;
+  street?: string | null;
+  number?: string | null;
+  neighborhood?: string;
+  reference?: string;
+  isRural?: boolean;
+  latitude?: number | null;
+  longitude?: number | null;
 }
 
 interface User {
-  id: string; name: string; role: string;
+  id: string;
+  name: string;
+  role: string;
 }
 
 interface Delivery {
-  id: string; boxCount: number; paymentMethod: string; changeFor: number | null;
-  isPaid: boolean; amount: number | null;
-  description: string | null; status: string; createdAt: string;
-  startedAt: string | null; finishedAt: string | null;
-  canceledAt?: string | null; cancelReason?: string | null;
+  id: string;
+  boxCount: number;
+  paymentMethod: string;
+  changeFor: number | null;
+  isPaid: boolean;
+  amount: number | null;
+  origin?: OrderOrigin;
+  description: string | null;
+  status: string;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  canceledAt?: string | null;
+  cancelReason?: string | null;
   canceledBy?: { id: string; name: string; role?: string } | null;
-  customer: Customer; driver: User | null;
+  customer: Customer;
+  driver: User | null;
 }
 
 const SHOW_FINISHED_TAB = false;
+
+const getOrderOrigin = (origin?: OrderOrigin): OrderOrigin =>
+  origin === 'DELIVERY' ? 'DELIVERY' : 'STORE';
 
 const normalizeSearch = (text: string) =>
   text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -67,7 +113,9 @@ const getLoggedUserId = (): string | null => {
       if (!raw) continue;
       const parsed = JSON.parse(raw);
       if (typeof parsed?.id === 'string' && parsed.id.trim() !== '') return parsed.id;
-    } catch {}
+    } catch {
+      continue;
+    }
   }
 
   const decodeJwtId = (rawToken: string): string | null => {
@@ -132,23 +180,41 @@ const formatDestination = (c: Customer) =>
   [c.neighborhood, [c.street, c.number].filter(Boolean).join(', ')].filter(Boolean).join(' — ') ||
   (c.isRural ? 'Sítio / zona rural' : '');
 
-const METHOD_LABEL: Record<string, string> = { CASH: 'Dinheiro', CREDIT_CARD: 'Cartão', DEBIT_CARD: 'Cartão', PIX: 'Pix' };
-const METHOD_CODE: Record<string, string> = { Dinheiro: 'CASH', Cartão: 'CREDIT_CARD', Pix: 'PIX' };
+const METHOD_LABEL: Record<string, string> = {
+  CASH: 'Dinheiro',
+  CREDIT_CARD: 'Cartão',
+  DEBIT_CARD: 'Cartão',
+  PIX: 'Pix',
+};
+const METHOD_CODE: Record<string, string> = {
+  Dinheiro: 'CASH',
+  Cartão: 'CREDIT_CARD',
+  Pix: 'PIX',
+};
 
 type DriverState = 'AVAILABLE' | 'ASSIGNED' | 'ON_ROUTE';
 
 interface DriverStop {
-  id: string; address: string; neighborhood: string; left: boolean; createdAt: string;
+  id: string;
+  address: string;
+  neighborhood: string;
+  left: boolean;
+  createdAt: string;
 }
 
 interface DriverStatus {
-  driver: User; state: DriverState; departedAt: string | null;
-  freeSince: string | null; stops: DriverStop[]; onRouteCount: number; queuedCount: number;
+  driver: User;
+  state: DriverState;
+  departedAt: string | null;
+  freeSince: string | null;
+  stops: DriverStop[];
+  onRouteCount: number;
+  queuedCount: number;
 }
 
 const summarizeStops = (stops: DriverStop[]) => {
   const counts = new Map<string, number>();
-  stops.forEach(st => {
+  stops.forEach((st) => {
     const key = st.neighborhood || 'Sem bairro';
     counts.set(key, (counts.get(key) ?? 0) + 1);
   });
@@ -174,32 +240,28 @@ function CustomerSearchSelect({
 }: CustomerSearchSelectProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const prevValueRef = useRef(value);
 
   const [open, setOpen] = useState(false);
+  const [prevValue, setPrevValue] = useState(value);
   const [query, setQuery] = useState(() => {
-    const initial = customers.find(c => c.id === value);
+    const initial = customers.find((c) => c.id === value);
     return initial ? initial.name : '';
   });
 
   const selectedCustomer = useMemo(
-    () => customers.find(c => c.id === value) ?? null,
-    [customers, value]
+    () => customers.find((c) => c.id === value) ?? null,
+    [customers, value],
   );
 
-  useEffect(() => {
-    if (value !== prevValueRef.current) {
-      prevValueRef.current = value;
-      if (!value) {
-        if (!open) setQuery('');
-      } else {
-        const found = customers.find(c => c.id === value);
-        if (found) setQuery(found.name);
-      }
-    } else if (value && !open && selectedCustomer && query !== selectedCustomer.name) {
-      setQuery(selectedCustomer.name);
+  if (value !== prevValue) {
+    setPrevValue(value);
+    if (!value) {
+      if (!open) setQuery('');
+    } else {
+      const found = customers.find((c) => c.id === value);
+      if (found) setQuery(found.name);
     }
-  }, [value, customers, open, query, selectedCustomer]);
+  }
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
@@ -215,7 +277,7 @@ function CustomerSearchSelect({
     const term = normalizeSearch(query);
     const list = !term
       ? [...customers]
-      : customers.filter(c => {
+      : customers.filter((c) => {
           const name = normalizeSearch(c.name);
           const neighborhood = normalizeSearch(c.neighborhood ?? '');
           const street = normalizeSearch(c.street ?? '');
@@ -258,14 +320,17 @@ function CustomerSearchSelect({
         <input
           ref={inputRef}
           type="text"
-          value={query}
-          onFocus={() => setOpen(true)}
-          onChange={e => {
+          value={!open && selectedCustomer ? selectedCustomer.name : query}
+          onFocus={() => {
+            if (!query && selectedCustomer) setQuery(selectedCustomer.name);
+            setOpen(true);
+          }}
+          onChange={(e) => {
             setQuery(e.target.value);
             setOpen(true);
             if (value) onChange('');
           }}
-          onKeyDown={e => {
+          onKeyDown={(e) => {
             if (e.key === 'Escape') {
               setOpen(false);
               inputRef.current?.blur();
@@ -288,7 +353,7 @@ function CustomerSearchSelect({
         <button
           type="button"
           onClick={() => {
-            setOpen(prev => !prev);
+            setOpen((prev) => !prev);
             if (!open) inputRef.current?.focus();
           }}
           title="Abrir lista de clientes"
@@ -309,7 +374,7 @@ function CustomerSearchSelect({
               {onCreateWithName && query.trim() !== '' && (
                 <button
                   type="button"
-                  onMouseDown={e => {
+                  onMouseDown={(e) => {
                     e.preventDefault();
                     setOpen(false);
                     onCreateWithName(query.trim());
@@ -323,13 +388,13 @@ function CustomerSearchSelect({
           ) : (
             <>
               <ul className="max-h-60 overflow-y-auto divide-y divide-gray-100">
-                {visibleOptions.map(c => {
+                {visibleOptions.map((c) => {
                   const isSelected = c.id === value;
                   const destination = formatDestination(c);
                   return (
                     <li
                       key={c.id}
-                      onMouseDown={e => {
+                      onMouseDown={(e) => {
                         e.preventDefault();
                         handleSelect(c);
                       }}
@@ -338,7 +403,11 @@ function CustomerSearchSelect({
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className={`text-sm font-semibold truncate ${isSelected ? 'text-[#1A4B9F]' : 'text-gray-800'}`}>
+                        <span
+                          className={`text-sm font-semibold truncate ${
+                            isSelected ? 'text-[#1A4B9F]' : 'text-gray-800'
+                          }`}
+                        >
                           {c.name}
                         </span>
                         {c.isRural && (
@@ -386,6 +455,7 @@ export function Caixa() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [drivers, setDrivers] = useState<User[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
+  const [origin, setOrigin] = useState<OrderOrigin>('STORE');
   const [volume, setVolume] = useState(1);
   const [payment, setPayment] = useState('Dinheiro');
   const [changeFor, setChangeFor] = useState('');
@@ -396,6 +466,7 @@ export function Caixa() {
 
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
   const [activeTab, setActiveTab] = useState('PENDING');
+  const [originFilter, setOriginFilter] = useState<'ALL' | OrderOrigin>('ALL');
   const [loading, setLoading] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [expandedDrivers, setExpandedDrivers] = useState<Set<string>>(new Set());
@@ -404,7 +475,15 @@ export function Caixa() {
   const [editing, setEditing] = useState<Delivery | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editForm, setEditForm] = useState({
-    customerId: '', boxCount: 1, payment: 'Dinheiro', isPaid: false, amount: '', changeFor: '', description: '', driverId: ''
+    customerId: '',
+    origin: 'STORE' as OrderOrigin,
+    boxCount: 1,
+    payment: 'Dinheiro',
+    isPaid: false,
+    amount: '',
+    changeFor: '',
+    description: '',
+    driverId: '',
   });
   const [canceling, setCanceling] = useState<Delivery | null>(null);
   const [selectedCancelPreset, setSelectedCancelPreset] = useState('');
@@ -415,7 +494,12 @@ export function Caixa() {
   const [showCustomerModal, setShowCustomerModal] = useState(false);
   const [loadingCustomer, setLoadingCustomer] = useState(false);
   const [newCustomer, setNewCustomer] = useState({
-    name: '', phone: '', street: '', number: '', neighborhood: 'Centro', reference: ''
+    name: '',
+    phone: '',
+    street: '',
+    number: '',
+    neighborhood: 'Centro',
+    reference: '',
   });
   const [isRural, setIsRural] = useState(false);
 
@@ -433,7 +517,9 @@ export function Caixa() {
     try {
       const response = await axios.get(`${API_URL}/customers`);
       setCustomers(response.data);
-    } catch (error) {}
+    } catch (error) {
+      console.error('Erro ao buscar clientes:', error);
+    }
   };
 
   const fetchDeliveries = async () => {
@@ -446,81 +532,122 @@ export function Caixa() {
     }
   };
 
-  const fetchDrivers = async () => {
-    try {
-      const response = await axios.get(`${API_URL}/users`);
-      setDrivers(response.data.filter((u: User) => u.role === 'DRIVER'));
-    } catch (error) {}
-  };
-
-  const syncOfflineDeliveries = async () => {
-    const pending = JSON.parse(localStorage.getItem('@PrecoBom:offline_deliveries') || '[]');
-    if (pending.length === 0) return;
-
-    const remaining = [];
-    for (const p of pending) {
-      try {
-        await axios.post(`${API_URL}/deliveries`, p);
-      } catch (e: any) {
-        if (!e.response) remaining.push(p);
-      }
-    }
-    localStorage.setItem('@PrecoBom:offline_deliveries', JSON.stringify(remaining));
-    if (pending.length !== remaining.length) fetchDeliveries();
-  };
-
   useEffect(() => {
-    fetchCustomers();
-    fetchDeliveries();
-    fetchDrivers();
+    let active = true;
 
-    const interval = setInterval(fetchDeliveries, 5000);
+    const loadCustomers = async () => {
+      try {
+        const response = await axios.get(`${API_URL}/customers`);
+        if (active) setCustomers(response.data);
+      } catch (error) {
+        console.error('Erro ao buscar clientes:', error);
+      }
+    };
+
+    const loadDeliveries = async () => {
+      try {
+        const response = await axios.get(`${API_URL}/deliveries`);
+        if (active) {
+          setDeliveries(response.data);
+          setIsOffline(false);
+        }
+      } catch (error) {
+        if (active && axios.isAxiosError(error) && !error.response) setIsOffline(true);
+      }
+    };
+
+    const loadDrivers = async () => {
+      try {
+        const response = await axios.get(`${API_URL}/users`);
+        if (active) setDrivers(response.data.filter((u: User) => u.role === 'DRIVER'));
+      } catch (error) {
+        console.error('Erro ao buscar motoristas:', error);
+      }
+    };
+
+    const syncOffline = async () => {
+      const pending = JSON.parse(localStorage.getItem('@PrecoBom:offline_deliveries') || '[]');
+      if (pending.length === 0) return;
+
+      const remaining = [];
+      for (const p of pending) {
+        try {
+          await axios.post(`${API_URL}/deliveries`, p);
+        } catch (e) {
+          if (axios.isAxiosError(e) && !e.response) remaining.push(p);
+        }
+      }
+      localStorage.setItem('@PrecoBom:offline_deliveries', JSON.stringify(remaining));
+      if (pending.length !== remaining.length) await loadDeliveries();
+    };
+
+    void loadCustomers();
+    void loadDeliveries();
+    void loadDrivers();
+
+    const interval = setInterval(() => {
+      void loadDeliveries();
+    }, 5000);
     const clock = setInterval(() => setNow(Date.now()), 30000);
-    const syncInterval = setInterval(syncOfflineDeliveries, 10000);
+    const syncInterval = setInterval(() => {
+      void syncOffline();
+    }, 10000);
 
-    window.addEventListener('online', () => {
+    const handleOnline = () => {
       setIsOffline(false);
-      syncOfflineDeliveries();
-    });
-    window.addEventListener('offline', () => setIsOffline(true));
+      void syncOffline();
+    };
+    const handleOffline = () => setIsOffline(true);
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
 
     return () => {
+      active = false;
       clearInterval(interval);
       clearInterval(clock);
       clearInterval(syncInterval);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
     };
-  }, []);
+  }, [API_URL]);
 
-  useEffect(() => {
+  const computedNeighborhood = useMemo(() => {
     const bairroLimpo = rawNeighborhood.trim();
-    if (!bairroLimpo) {
-      setNewCustomer(prev => ({ ...prev, neighborhood: '' }));
-      return;
-    }
-    if (selectedCity === 'Registro') {
-      setNewCustomer(prev => ({ ...prev, neighborhood: bairroLimpo }));
-    } else if (activeCityName) {
-      setNewCustomer(prev => ({ ...prev, neighborhood: `${bairroLimpo} (${activeCityName})` }));
-    } else {
-      setNewCustomer(prev => ({ ...prev, neighborhood: bairroLimpo }));
-    }
-  }, [rawNeighborhood, selectedCity, customCity, activeCityName]);
+    if (!bairroLimpo) return '';
+    if (selectedCity === 'Registro') return bairroLimpo;
+    if (activeCityName) return `${bairroLimpo} (${activeCityName})`;
+    return bairroLimpo;
+  }, [rawNeighborhood, selectedCity, activeCityName]);
 
   useEffect(() => {
+    let active = true;
     const timer = setTimeout(async () => {
-      if (newCustomer.street.trim().length >= 3 && activeCityName && selectedCity !== 'Outra' && showSuggestions) {
+      if (
+        newCustomer.street.trim().length >= 3 &&
+        activeCityName &&
+        selectedCity !== 'Outra' &&
+        showSuggestions
+      ) {
         try {
-          const res = await fetch(`https://viacep.com.br/ws/SP/${encodeURIComponent(activeCityName)}/${encodeURIComponent(newCustomer.street.trim())}/json/`);
-          if (res.ok) {
+          const res = await fetch(
+            `https://viacep.com.br/ws/SP/${encodeURIComponent(activeCityName)}/${encodeURIComponent(newCustomer.street.trim())}/json/`,
+          );
+          if (res.ok && active) {
             const data = await res.json();
             if (Array.isArray(data)) setStreetSuggestions(data.slice(0, 6));
           }
-        } catch {}
-      } else {
+        } catch (error) {
+          console.error('Erro ao buscar sugestões de rua:', error);
+        }
+      } else if (active) {
         setStreetSuggestions([]);
       }
     }, 350);
-    return () => clearTimeout(timer);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [newCustomer.street, activeCityName, selectedCity, showSuggestions]);
 
   const handleCityChange = (city: string) => {
@@ -533,9 +660,9 @@ export function Caixa() {
   const handleSelectSuggestion = (item: ViaCepResult) => {
     setShowSuggestions(false);
     setStreetSuggestions([]);
-    if (item.logradouro) setNewCustomer(prev => ({ ...prev, street: item.logradouro }));
+    if (item.logradouro) setNewCustomer((prev) => ({ ...prev, street: item.logradouro }));
     if (item.bairro) {
-      const matchedBairro = BAIRROS_REGISTRO.find(b => b.toLowerCase() === item.bairro.toLowerCase());
+      const matchedBairro = BAIRROS_REGISTRO.find((b) => b.toLowerCase() === item.bairro.toLowerCase());
       if (selectedCity === 'Registro' && matchedBairro) {
         setIsManualNeighborhood(false);
         setRawNeighborhood(matchedBairro);
@@ -561,20 +688,29 @@ export function Caixa() {
   const resetCustomerModal = () => {
     setIsRural(false);
     setNewCustomer({ name: '', phone: '', street: '', number: '', neighborhood: 'Centro', reference: '' });
-    setSelectedCity('Registro'); setCustomCity(''); setRawNeighborhood('Centro'); setIsManualNeighborhood(false);
-    setStreetSuggestions([]); setShowSuggestions(false); setShowCustomerModal(false);
+    setSelectedCity('Registro');
+    setCustomCity('');
+    setRawNeighborhood('Centro');
+    setIsManualNeighborhood(false);
+    setStreetSuggestions([]);
+    setShowSuggestions(false);
+    setShowCustomerModal(false);
   };
 
-  const handleCreateCustomer = async (e: React.FormEvent) => {
+  const handleCreateCustomer = async (e: FormEvent) => {
     e.preventDefault();
-    if (!newCustomer.neighborhood) return alert('Por favor, informe o bairro.');
+    if (!computedNeighborhood) return alert('Por favor, informe o bairro.');
     setLoadingCustomer(true);
     try {
-      const response = await axios.post(`${API_URL}/customers`, { ...newCustomer, isRural });
+      const response = await axios.post(`${API_URL}/customers`, {
+        ...newCustomer,
+        neighborhood: computedNeighborhood,
+        isRural,
+      });
       await fetchCustomers();
       setSelectedCustomerId(response.data.id);
       resetCustomerModal();
-    } catch (error) {
+    } catch {
       alert('Erro ao cadastrar cliente. Verifique se preencheu tudo.');
     } finally {
       setLoadingCustomer(false);
@@ -582,8 +718,15 @@ export function Caixa() {
   };
 
   const resetForm = () => {
-    setVolume(1); setPayment('Dinheiro'); setChangeFor(''); setDescription(''); setSelectedCustomerId('');
-    setIsPaid(false); setAmount(''); setAmountTouched(false);
+    setOrigin('STORE');
+    setVolume(1);
+    setPayment('Dinheiro');
+    setChangeFor('');
+    setDescription('');
+    setSelectedCustomerId('');
+    setIsPaid(false);
+    setAmount('');
+    setAmountTouched(false);
   };
 
   const parsedAmount = parseMoney(amount);
@@ -622,6 +765,7 @@ export function Caixa() {
     const methodMap: Record<string, string> = { Dinheiro: 'CASH', Cartão: 'CREDIT_CARD', Pix: 'PIX' };
     const payload = {
       customerId: selectedCustomerId,
+      origin,
       boxCount: volume,
       paymentMethod: methodMap[payment],
       isPaid,
@@ -633,10 +777,10 @@ export function Caixa() {
     try {
       await axios.post(`${API_URL}/deliveries`, payload);
       resetForm();
-      fetchDeliveries();
+      void fetchDeliveries();
       setActiveTab('PENDING');
-    } catch (error: any) {
-      if (!error.response) {
+    } catch (error) {
+      if (axios.isAxiosError(error) && !error.response) {
         const pending = JSON.parse(localStorage.getItem('@PrecoBom:offline_deliveries') || '[]');
         pending.push(payload);
         localStorage.setItem('@PrecoBom:offline_deliveries', JSON.stringify(pending));
@@ -655,15 +799,18 @@ export function Caixa() {
     if (delivery.startedAt) {
       const ok = window.confirm(
         `Esta entrega já saiu com ${delivery.driver?.name.split(' ')[0] ?? 'o motorista'}. ` +
-        'Ao trocar, ela volta para "aguardando saída" com o novo motorista. Continuar?'
+          'Ao trocar, ela volta para "aguardando saída" com o novo motorista. Continuar?',
       );
       if (!ok) return;
     }
     try {
       await axios.put(`${API_URL}/deliveries/${delivery.id}`, { driverId: newDriverId || null });
-      fetchDeliveries();
-    } catch (error: any) {
-      alert(error.response?.data?.error || 'Erro ao trocar o motorista.');
+      void fetchDeliveries();
+    } catch (error) {
+      const msg = axios.isAxiosError<{ error?: string }>(error)
+        ? error.response?.data?.error
+        : undefined;
+      alert(msg || 'Erro ao trocar o motorista.');
     }
   };
 
@@ -671,6 +818,7 @@ export function Caixa() {
     setEditing(d);
     setEditForm({
       customerId: d.customer.id,
+      origin: getOrderOrigin(d.origin),
       boxCount: d.boxCount || 1,
       payment: METHOD_LABEL[d.paymentMethod] ?? 'Dinheiro',
       isPaid: Boolean(d.isPaid),
@@ -681,7 +829,7 @@ export function Caixa() {
     });
   };
 
-  const handleSaveEdit = async (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!editing) return;
     if (!editForm.customerId) return alert('Por favor, selecione um cliente.');
@@ -690,14 +838,22 @@ export function Caixa() {
     const changeValue = parseMoney(editForm.changeFor);
     const cash = !editForm.isPaid && editForm.payment === 'Dinheiro';
 
-    if (!editForm.isPaid && (amountValue === null || amountValue <= 0)) return alert('Informe o valor a cobrar do cliente.');
-    if (editForm.isPaid && editForm.amount.trim() !== '' && amountValue === null) return alert('O valor informado é inválido.');
+    if (!editForm.isPaid && (amountValue === null || amountValue <= 0)) {
+      return alert('Informe o valor a cobrar do cliente.');
+    }
+    if (editForm.isPaid && editForm.amount.trim() !== '' && amountValue === null) {
+      return alert('O valor informado é inválido.');
+    }
     if (cash && editForm.changeFor.trim() !== '') {
       if (changeValue === null) return alert('O valor do troco é inválido.');
-      if (amountValue !== null && changeValue < amountValue) return alert('O troco deve ser maior ou igual ao valor a cobrar.');
+      if (amountValue !== null && changeValue < amountValue) {
+        return alert('O troco deve ser maior ou igual ao valor a cobrar.');
+      }
     }
     if (editing.startedAt && (editing.driver?.id ?? '') !== editForm.driverId) {
-      const ok = window.confirm('Trocar o motorista de uma entrega que já saiu faz ela voltar para "aguardando saída". Continuar?');
+      const ok = window.confirm(
+        'Trocar o motorista de uma entrega que já saiu faz ela voltar para "aguardando saída". Continuar?',
+      );
       if (!ok) return;
     }
 
@@ -705,6 +861,7 @@ export function Caixa() {
     try {
       await axios.put(`${API_URL}/deliveries/${editing.id}`, {
         customerId: editForm.customerId,
+        origin: editForm.origin,
         boxCount: Math.max(1, editForm.boxCount || 1),
         paymentMethod: METHOD_CODE[editForm.payment],
         isPaid: editForm.isPaid,
@@ -714,9 +871,12 @@ export function Caixa() {
         driverId: editForm.driverId || null,
       });
       setEditing(null);
-      fetchDeliveries();
-    } catch (error: any) {
-      alert(error.response?.data?.error || 'Erro ao salvar a entrega.');
+      void fetchDeliveries();
+    } catch (error) {
+      const msg = axios.isAxiosError<{ error?: string }>(error)
+        ? error.response?.data?.error
+        : undefined;
+      alert(msg || 'Erro ao salvar a entrega.');
     } finally {
       setSavingEdit(false);
     }
@@ -764,16 +924,19 @@ export function Caixa() {
       setCanceling(null);
       setSelectedCancelPreset('');
       setCancelReason('');
-      fetchDeliveries();
-    } catch (error: any) {
-      setCancelError(error.response?.data?.error || 'Erro ao cancelar a entrega.');
+      void fetchDeliveries();
+    } catch (error) {
+      const msg = axios.isAxiosError<{ error?: string }>(error)
+        ? error.response?.data?.error
+        : undefined;
+      setCancelError(msg || 'Erro ao cancelar a entrega.');
     } finally {
       setSavingCancel(false);
     }
   };
 
   const todayKey = new Date(now).toDateString();
-  const visibleDeliveries = deliveries.filter(d => {
+  const visibleDeliveries = deliveries.filter((d) => {
     const isToday = new Date(d.createdAt).toDateString() === todayKey;
     if (!isToday && d.status === 'DELIVERED') return false;
     if (!SHOW_FINISHED_TAB && d.status === 'DELIVERED') return false;
@@ -781,18 +944,30 @@ export function Caixa() {
     return true;
   });
 
-  const filteredDeliveries = visibleDeliveries.filter(d => d.status === activeTab);
-  const countPending = visibleDeliveries.filter(d => d.status === 'PENDING').length;
-  const countTransit = visibleDeliveries.filter(d => d.status === 'IN_TRANSIT').length;
-  const countCanceled = visibleDeliveries.filter(d => d.status === 'CANCELED').length;
+  const countAllOrigins = visibleDeliveries.length;
+  const countStoreOrigin = visibleDeliveries.filter((d) => getOrderOrigin(d.origin) === 'STORE').length;
+  const countDeliveryOrigin = visibleDeliveries.filter((d) => getOrderOrigin(d.origin) === 'DELIVERY').length;
+
+  const originFilteredDeliveries =
+    originFilter === 'ALL'
+      ? visibleDeliveries
+      : visibleDeliveries.filter((d) => getOrderOrigin(d.origin) === originFilter);
+
+  const filteredDeliveries = originFilteredDeliveries.filter((d) => d.status === activeTab);
+  const countPending = originFilteredDeliveries.filter((d) => d.status === 'PENDING').length;
+  const countTransit = originFilteredDeliveries.filter((d) => d.status === 'IN_TRANSIT').length;
+  const countCanceled = originFilteredDeliveries.filter((d) => d.status === 'CANCELED').length;
 
   const driverStatuses = useMemo<DriverStatus[]>(() => {
-    return drivers.map(driver => {
-      const mine = deliveries.filter(d => d.driver?.id === driver.id);
-      const open = mine.filter(d => d.status === 'IN_TRANSIT');
-      const onRoute = open.filter(d => d.startedAt).sort((a, b) => new Date(a.startedAt!).getTime() - new Date(b.startedAt!).getTime());
-      const queued = open.filter(d => !d.startedAt);
-      const lastFinished = mine.filter(d => d.status === 'DELIVERED' && d.finishedAt && new Date(d.finishedAt).toDateString() === todayKey)
+    return drivers.map((driver) => {
+      const mine = deliveries.filter((d) => d.driver?.id === driver.id);
+      const open = mine.filter((d) => d.status === 'IN_TRANSIT');
+      const onRoute = open
+        .filter((d) => d.startedAt)
+        .sort((a, b) => new Date(a.startedAt!).getTime() - new Date(b.startedAt!).getTime());
+      const queued = open.filter((d) => !d.startedAt);
+      const lastFinished = mine
+        .filter((d) => d.status === 'DELIVERED' && d.finishedAt && new Date(d.finishedAt).toDateString() === todayKey)
         .sort((a, b) => new Date(b.finishedAt!).getTime() - new Date(a.finishedAt!).getTime())[0];
 
       const state: DriverState = onRoute.length > 0 ? 'ON_ROUTE' : queued.length > 0 ? 'ASSIGNED' : 'AVAILABLE';
@@ -805,10 +980,13 @@ export function Caixa() {
       });
 
       return {
-        driver, state, departedAt: onRoute[0]?.startedAt ?? null,
+        driver,
+        state,
+        departedAt: onRoute[0]?.startedAt ?? null,
         freeSince: state === 'AVAILABLE' ? lastFinished?.finishedAt ?? null : null,
-        stops: [...onRoute.map(d => toStop(d, true)), ...queued.map(d => toStop(d, false))],
-        onRouteCount: onRoute.length, queuedCount: queued.length
+        stops: [...onRoute.map((d) => toStop(d, true)), ...queued.map((d) => toStop(d, false))],
+        onRouteCount: onRoute.length,
+        queuedCount: queued.length,
       };
     });
   }, [drivers, deliveries, todayKey]);
@@ -827,50 +1005,121 @@ export function Caixa() {
           </div>
 
           <div className="mb-5">
-            <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">1. CLIENTE</label>
+            <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
+              1. CLIENTE
+            </label>
             <CustomerSearchSelect
               customers={customers}
               value={selectedCustomerId}
               onChange={setSelectedCustomerId}
               placeholder="Pesquisar cliente por nome ou bairro..."
-              onCreateWithName={name => openNewCustomerModal(name)}
+              onCreateWithName={(name) => openNewCustomerModal(name)}
               rightAction={
                 <button
                   type="button"
                   onClick={() => openNewCustomerModal()}
                   className="bg-[#1A4B9F] text-white px-3 sm:px-4 hover:bg-blue-800 flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold transition-colors flex-shrink-0"
                 >
-                  <UserPlus size={14} className="sm:w-4 sm:h-4" /><span className="hidden sm:inline">Novo</span>
+                  <UserPlus size={14} className="sm:w-4 sm:h-4" />
+                  <span className="hidden sm:inline">Novo</span>
                 </button>
               }
             />
           </div>
 
           <div className="mb-5">
-            <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">2. VOLUMES / CAIXAS</label>
-            <div className="flex items-center gap-3">
-              <div className="flex items-center border border-gray-300 rounded-lg overflow-hidden focus-within:border-[#1A4B9F] focus-within:ring-1 focus-within:ring-[#1A4B9F]">
-                <button type="button" onClick={() => setVolume(Math.max(1, volume - 1))} className="p-3 bg-gray-50 hover:bg-gray-100 border-r border-gray-300"><Minus size={16} /></button>
-                <input
-                  type="number" min="1" value={volume === 0 ? '' : volume}
-                  onChange={(e) => { const val = e.target.value; if (val === '') { setVolume(0); return; } const num = parseInt(val, 10); if (!isNaN(num)) setVolume(Math.max(1, num)); }}
-                  onBlur={() => { if (!volume || volume < 1) setVolume(1); }}
-                  className="w-16 text-center font-semibold text-base text-gray-800 outline-none bg-transparent [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                />
-                <button type="button" onClick={() => setVolume(volume + 1)} className="p-3 bg-gray-50 hover:bg-gray-100 border-l border-gray-300"><Plus size={16} /></button>
-              </div>
-              <div className="p-3 border border-gray-300 rounded-lg text-gray-500"><Package size={20} /></div>
+            <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
+              2. ORIGEM DO PEDIDO
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setOrigin('STORE')}
+                className={`flex flex-col items-center text-center gap-1 p-3 border-2 rounded-lg transition-all ${
+                  origin === 'STORE'
+                    ? 'bg-teal-50 border-teal-600 text-teal-900'
+                    : 'bg-white border-gray-300 text-gray-500 hover:bg-gray-50'
+                }`}
+              >
+                <Store size={20} className={origin === 'STORE' ? 'text-teal-600' : 'text-gray-400'} />
+                <span className="text-xs font-extrabold">LOJA</span>
+                <span className="text-[10px] leading-tight">Compra feita presencialmente</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrigin('DELIVERY')}
+                className={`flex flex-col items-center text-center gap-1 p-3 border-2 rounded-lg transition-all ${
+                  origin === 'DELIVERY'
+                    ? 'bg-purple-50 border-purple-600 text-purple-900'
+                    : 'bg-white border-gray-300 text-gray-500 hover:bg-gray-50'
+                }`}
+              >
+                <Truck size={20} className={origin === 'DELIVERY' ? 'text-purple-600' : 'text-gray-400'} />
+                <span className="text-xs font-extrabold">DELIVERY</span>
+                <span className="text-[10px] leading-tight">Pedido pelo WhatsApp / telefone</span>
+              </button>
             </div>
           </div>
 
           <div className="mb-5">
-            <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">3. PAGAMENTO</label>
+            <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
+              3. VOLUMES / CAIXAS
+            </label>
+            <div className="flex items-center gap-3">
+              <div className="flex items-center border border-gray-300 rounded-lg overflow-hidden focus-within:border-[#1A4B9F] focus-within:ring-1 focus-within:ring-[#1A4B9F]">
+                <button
+                  type="button"
+                  onClick={() => setVolume(Math.max(1, volume - 1))}
+                  className="p-3 bg-gray-50 hover:bg-gray-100 border-r border-gray-300"
+                >
+                  <Minus size={16} />
+                </button>
+                <input
+                  type="number"
+                  min="1"
+                  value={volume === 0 ? '' : volume}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '') {
+                      setVolume(0);
+                      return;
+                    }
+                    const num = parseInt(val, 10);
+                    if (!isNaN(num)) setVolume(Math.max(1, num));
+                  }}
+                  onBlur={() => {
+                    if (!volume || volume < 1) setVolume(1);
+                  }}
+                  className="w-16 text-center font-semibold text-base text-gray-800 outline-none bg-transparent [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setVolume(volume + 1)}
+                  className="p-3 bg-gray-50 hover:bg-gray-100 border-l border-gray-300"
+                >
+                  <Plus size={16} />
+                </button>
+              </div>
+              <div className="p-3 border border-gray-300 rounded-lg text-gray-500">
+                <Package size={20} />
+              </div>
+            </div>
+          </div>
+
+          <div className="mb-5">
+            <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
+              4. PAGAMENTO
+            </label>
 
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => handleSelectPaid(true)}
-                className={`flex flex-col items-center text-center gap-1 p-3 border-2 rounded-lg transition-all ${isPaid ? 'bg-green-50 border-green-500 text-green-800' : 'bg-white border-gray-300 text-gray-500 hover:bg-gray-50'}`}
+                className={`flex flex-col items-center text-center gap-1 p-3 border-2 rounded-lg transition-all ${
+                  isPaid
+                    ? 'bg-green-50 border-green-500 text-green-800'
+                    : 'bg-white border-gray-300 text-gray-500 hover:bg-gray-50'
+                }`}
               >
                 <CheckCircle2 size={22} className={isPaid ? 'text-green-600' : 'text-gray-400'} />
                 <span className="text-xs font-extrabold">JÁ FOI PAGO</span>
@@ -879,7 +1128,11 @@ export function Caixa() {
               <button
                 type="button"
                 onClick={() => handleSelectPaid(false)}
-                className={`flex flex-col items-center text-center gap-1 p-3 border-2 rounded-lg transition-all ${!isPaid ? 'bg-[#FFF3E0] border-[#E65100] text-[#9A3412]' : 'bg-white border-gray-300 text-gray-500 hover:bg-gray-50'}`}
+                className={`flex flex-col items-center text-center gap-1 p-3 border-2 rounded-lg transition-all ${
+                  !isPaid
+                    ? 'bg-[#FFF3E0] border-[#E65100] text-[#9A3412]'
+                    : 'bg-white border-gray-300 text-gray-500 hover:bg-gray-50'
+                }`}
               >
                 <Banknote size={22} className={!isPaid ? 'text-[#E65100]' : 'text-gray-400'} />
                 <span className="text-xs font-extrabold">RECEBER NA ENTREGA</span>
@@ -888,10 +1141,22 @@ export function Caixa() {
             </div>
 
             <div className="mt-4">
-              <label className={`block text-xs font-bold mb-1.5 ${isPaid ? 'text-green-700' : showAmountError ? 'text-[#E53E3E]' : 'text-[#E65100]'}`}>
+              <label
+                className={`block text-xs font-bold mb-1.5 ${
+                  isPaid ? 'text-green-700' : showAmountError ? 'text-[#E53E3E]' : 'text-[#E65100]'
+                }`}
+              >
                 {isPaid ? 'Valor da entrega (R$) — já pago' : 'Valor a cobrar do cliente (R$) *'}
               </label>
-              <div className={`flex items-center border-2 rounded-lg overflow-hidden ${isPaid ? 'border-green-300 bg-green-50/50' : showAmountError ? 'border-[#E53E3E] bg-red-50' : 'border-[#E65100] bg-[#FFF3E0]/60'}`}>
+              <div
+                className={`flex items-center border-2 rounded-lg overflow-hidden ${
+                  isPaid
+                    ? 'border-green-300 bg-green-50/50'
+                    : showAmountError
+                      ? 'border-[#E53E3E] bg-red-50'
+                      : 'border-[#E65100] bg-[#FFF3E0]/60'
+                }`}
+              >
                 <span className="pl-3 text-sm font-semibold text-gray-600">R$</span>
                 <input
                   type="text"
@@ -918,8 +1183,15 @@ export function Caixa() {
                 <button
                   key={method}
                   type="button"
-                  onClick={() => { setPayment(method); if (method !== 'Dinheiro') setChangeFor(''); }}
-                  className={`flex-1 py-3 border rounded-lg text-xs font-semibold transition-all ${payment === method ? 'bg-[#1A4B9F] border-[#1A4B9F] text-white' : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'}`}
+                  onClick={() => {
+                    setPayment(method);
+                    if (method !== 'Dinheiro') setChangeFor('');
+                  }}
+                  className={`flex-1 py-3 border rounded-lg text-xs font-semibold transition-all ${
+                    payment === method
+                      ? 'bg-[#1A4B9F] border-[#1A4B9F] text-white'
+                      : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'
+                  }`}
                 >
                   {method}
                 </button>
@@ -940,7 +1212,13 @@ export function Caixa() {
               </div>
             )}
 
-            <div className={`mt-4 rounded-lg px-3 py-2.5 text-xs font-bold ${isPaid ? 'bg-green-50 text-green-800 border border-green-200' : 'bg-[#FFF3E0] text-[#9A3412] border border-[#FFE0B2]'}`}>
+            <div
+              className={`mt-4 rounded-lg px-3 py-2.5 text-xs font-bold ${
+                isPaid
+                  ? 'bg-green-50 text-green-800 border border-green-200'
+                  : 'bg-[#FFF3E0] text-[#9A3412] border border-[#FFE0B2]'
+              }`}
+            >
               {isPaid
                 ? `PAGO${parsedAmount !== null ? ` — ${formatBRL(parsedAmount)}` : ''} · ${payment} · motorista NÃO cobra`
                 : `Motorista COBRA ${parsedAmount !== null && parsedAmount > 0 ? formatBRL(parsedAmount) : '(informe o valor)'} no ${payment}`}
@@ -949,7 +1227,7 @@ export function Caixa() {
 
           <div className="mb-6">
             <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide flex items-center gap-1">
-              <FileText size={12} /> 4. OBSERVAÇÃO / DESCRIÇÃO
+              <FileText size={12} /> 5. OBSERVAÇÃO / DESCRIÇÃO
             </label>
             <textarea
               value={description}
@@ -959,13 +1237,54 @@ export function Caixa() {
             />
           </div>
 
-          <button onClick={handleRegistrarPedido} disabled={loading} className="w-full bg-[#E53E3E] text-white font-bold text-sm py-4 rounded-lg shadow-sm hover:bg-red-700 active:bg-red-800 transition-colors disabled:opacity-50">
+          <button
+            onClick={handleRegistrarPedido}
+            disabled={loading}
+            className="w-full bg-[#E53E3E] text-white font-bold text-sm py-4 rounded-lg shadow-sm hover:bg-red-700 active:bg-red-800 transition-colors disabled:opacity-50"
+          >
             {loading ? 'Registrando...' : 'Registrar Pedido'}
           </button>
         </div>
 
         <div className="w-full lg:w-7/12 bg-white rounded-xl p-5 shadow-sm border border-gray-100 flex flex-col h-[80vh]">
-          <h2 className="text-lg font-bold text-gray-900 mb-4 pl-1">Despacho do Dia</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pl-1">
+            <h2 className="text-lg font-bold text-gray-900">Despacho do Dia</h2>
+            <div className="flex items-center gap-1.5 bg-gray-100 p-1 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setOriginFilter('ALL')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                  originFilter === 'ALL'
+                    ? 'bg-white text-gray-800 shadow-sm'
+                    : 'text-gray-500 hover:text-gray-700'
+                }`}
+              >
+                Todos ({countAllOrigins})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOriginFilter('STORE')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                  originFilter === 'STORE'
+                    ? 'bg-teal-600 text-white shadow-sm'
+                    : 'text-teal-700 hover:bg-teal-50'
+                }`}
+              >
+                <Store size={11} /> Loja ({countStoreOrigin})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOriginFilter('DELIVERY')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                  originFilter === 'DELIVERY'
+                    ? 'bg-purple-600 text-white shadow-sm'
+                    : 'text-purple-700 hover:bg-purple-50'
+                }`}
+              >
+                <Truck size={11} /> Delivery ({countDeliveryOrigin})
+              </button>
+            </div>
+          </div>
 
           <div className="mb-4">
             <p className="text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">Motoristas</p>
@@ -974,7 +1293,15 @@ export function Caixa() {
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1 items-start">
                 {driverStatuses.map(({ driver, state, departedAt, freeSince, stops, queuedCount }) => {
-                  const badge = state === 'ON_ROUTE' ? { label: 'Em rota', cls: 'bg-[#1A4B9F] text-white' } : state === 'ASSIGNED' ? { label: queuedCount > 1 ? `${queuedCount} entregas` : 'Atribuída', cls: 'bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]' } : { label: 'Disponível', cls: 'bg-green-50 text-green-700 border border-green-200' };
+                  const badge =
+                    state === 'ON_ROUTE'
+                      ? { label: 'Em rota', cls: 'bg-[#1A4B9F] text-white' }
+                      : state === 'ASSIGNED'
+                        ? {
+                            label: queuedCount > 1 ? `${queuedCount} entregas` : 'Atribuída',
+                            cls: 'bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]',
+                          }
+                        : { label: 'Disponível', cls: 'bg-green-50 text-green-700 border border-green-200' };
                   const expanded = expandedDrivers.has(driver.id);
 
                   return (
@@ -983,34 +1310,53 @@ export function Caixa() {
                         <span className="flex items-center gap-1.5 text-sm font-bold text-gray-800 truncate">
                           <Truck size={14} className="text-gray-500 flex-shrink-0" /> {driver.name.split(' ')[0]}
                         </span>
-                        <span className={`font-medium px-2 py-0.5 rounded-full text-[10px] whitespace-nowrap ${badge.cls}`}>{badge.label}</span>
+                        <span className={`font-medium px-2 py-0.5 rounded-full text-[10px] whitespace-nowrap ${badge.cls}`}>
+                          {badge.label}
+                        </span>
                       </div>
 
                       <p className="text-[11px] text-gray-600 mt-2">
                         {state === 'ON_ROUTE' && departedAt && (
                           <>
-                            <span className="font-bold text-[#E53E3E]">Fora há {formatElapsed(departedAt, now)}</span><br/>
+                            <span className="font-bold text-[#E53E3E]">Fora há {formatElapsed(departedAt, now)}</span>
+                            <br />
                             Saiu às {formatClock(departedAt)} {queuedCount > 0 && ` · +${queuedCount} aguardando`}
                           </>
                         )}
                         {state === 'ASSIGNED' && 'Ainda não saiu para entregar'}
-                        {state === 'AVAILABLE' && (freeSince ? `Livre desde ${formatClock(freeSince)} · há ${formatElapsed(freeSince, now)}` : 'Sem entregas hoje')}
+                        {state === 'AVAILABLE' &&
+                          (freeSince
+                            ? `Livre desde ${formatClock(freeSince)} · há ${formatElapsed(freeSince, now)}`
+                            : 'Sem entregas hoje')}
                       </p>
 
                       {stops.length > 0 && (
                         <div className="mt-1.5">
                           {!expanded ? (
-                            <button type="button" onClick={() => setExpandedDrivers(prev => new Set(prev).add(driver.id))} className="w-full text-left text-[11px] text-gray-500 flex items-start gap-1 hover:text-[#1A4B9F]" title="Ver paradas">
+                            <button
+                              type="button"
+                              onClick={() => setExpandedDrivers((prev) => new Set(prev).add(driver.id))}
+                              className="w-full text-left text-[11px] text-gray-500 flex items-start gap-1 hover:text-[#1A4B9F]"
+                              title="Ver paradas"
+                            >
                               <MapPin size={11} className="mt-0.5 flex-shrink-0 text-[#E53E3E]" />
                               <span className="truncate">{summarizeStops(stops)}</span>
-                              {stops.length > 1 && <span className="ml-auto flex-shrink-0 font-semibold text-[#1A4B9F]">ver {stops.length}</span>}
+                              {stops.length > 1 && (
+                                <span className="ml-auto flex-shrink-0 font-semibold text-[#1A4B9F]">
+                                  ver {stops.length}
+                                </span>
+                              )}
                             </button>
                           ) : (
                             <div>
                               <ul className="space-y-1">
-                                {stops.map(stop => (
+                                {stops.map((stop) => (
                                   <li key={stop.id} className="flex items-start gap-1.5 text-[11px] text-gray-600">
-                                    <span className={`mt-1 w-1.5 h-1.5 rounded-full flex-shrink-0 ${stop.left ? 'bg-[#1A4B9F]' : 'bg-[#E65100]'}`} />
+                                    <span
+                                      className={`mt-1 w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                                        stop.left ? 'bg-[#1A4B9F]' : 'bg-[#E65100]'
+                                      }`}
+                                    />
                                     <span className="flex-1">
                                       {stop.address}
                                       {!isSameDay(stop.createdAt, now) && (
@@ -1019,11 +1365,23 @@ export function Caixa() {
                                         </span>
                                       )}
                                     </span>
-                                    <span className="text-[10px] text-gray-400 whitespace-nowrap">{stop.left ? 'em rota' : 'não saiu'}</span>
+                                    <span className="text-[10px] text-gray-400 whitespace-nowrap">
+                                      {stop.left ? 'em rota' : 'não saiu'}
+                                    </span>
                                   </li>
                                 ))}
                               </ul>
-                              <button type="button" onClick={() => setExpandedDrivers(prev => { const next = new Set(prev); next.delete(driver.id); return next; })} className="mt-1.5 text-[10px] font-semibold text-[#1A4B9F] hover:underline">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedDrivers((prev) => {
+                                    const next = new Set(prev);
+                                    next.delete(driver.id);
+                                    return next;
+                                  })
+                                }
+                                className="mt-1.5 text-[10px] font-semibold text-[#1A4B9F] hover:underline"
+                              >
                                 recolher
                               </button>
                             </div>
@@ -1038,13 +1396,34 @@ export function Caixa() {
           </div>
 
           <div className="flex gap-2 mb-4 border-b border-gray-200">
-            <button onClick={() => setActiveTab('PENDING')} className={`flex-1 pb-3 text-xs font-semibold border-b-2 transition-colors ${activeTab === 'PENDING' ? 'border-[#1A4B9F] text-[#1A4B9F]' : 'border-transparent text-gray-400 hover:text-gray-600'}`}>
+            <button
+              onClick={() => setActiveTab('PENDING')}
+              className={`flex-1 pb-3 text-xs font-semibold border-b-2 transition-colors ${
+                activeTab === 'PENDING'
+                  ? 'border-[#1A4B9F] text-[#1A4B9F]'
+                  : 'border-transparent text-gray-400 hover:text-gray-600'
+              }`}
+            >
               Pendentes ({countPending})
             </button>
-            <button onClick={() => setActiveTab('IN_TRANSIT')} className={`flex-1 pb-3 text-xs font-semibold border-b-2 transition-colors ${activeTab === 'IN_TRANSIT' ? 'border-[#1A4B9F] text-[#1A4B9F]' : 'border-transparent text-gray-400 hover:text-gray-600'}`}>
+            <button
+              onClick={() => setActiveTab('IN_TRANSIT')}
+              className={`flex-1 pb-3 text-xs font-semibold border-b-2 transition-colors ${
+                activeTab === 'IN_TRANSIT'
+                  ? 'border-[#1A4B9F] text-[#1A4B9F]'
+                  : 'border-transparent text-gray-400 hover:text-gray-600'
+              }`}
+            >
               Em Rota ({countTransit})
             </button>
-            <button onClick={() => setActiveTab('CANCELED')} className={`flex-1 pb-3 text-xs font-semibold border-b-2 transition-colors ${activeTab === 'CANCELED' ? 'border-[#E53E3E] text-[#E53E3E]' : 'border-transparent text-gray-400 hover:text-gray-600'}`}>
+            <button
+              onClick={() => setActiveTab('CANCELED')}
+              className={`flex-1 pb-3 text-xs font-semibold border-b-2 transition-colors ${
+                activeTab === 'CANCELED'
+                  ? 'border-[#E53E3E] text-[#E53E3E]'
+                  : 'border-transparent text-gray-400 hover:text-gray-600'
+              }`}
+            >
               Canceladas ({countCanceled})
             </button>
           </div>
@@ -1055,26 +1434,62 @@ export function Caixa() {
             ) : (
               filteredDeliveries.map((delivery) => {
                 const isFromPreviousDay = !isSameDay(delivery.createdAt, now);
+                const deliveryOrigin = getOrderOrigin(delivery.origin);
                 let tagColorClass = '';
                 let tagText = '';
                 if (delivery.status === 'CANCELED') {
-                  tagColorClass = 'bg-red-50 text-red-700 border border-red-200'; tagText = 'Cancelada';
+                  tagColorClass = 'bg-red-50 text-red-700 border border-red-200';
+                  tagText = 'Cancelada';
                 } else if (delivery.status === 'DELIVERED') {
                   tagColorClass = 'bg-[#008A2E] text-white';
-                  tagText = `Entregue às ${new Date(delivery.finishedAt!).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+                  tagText = `Entregue às ${new Date(delivery.finishedAt!).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}`;
                 } else if (delivery.status === 'IN_TRANSIT' && delivery.startedAt) {
-                  tagColorClass = 'bg-[#1A4B9F] text-white'; tagText = 'Em rota';
+                  tagColorClass = 'bg-[#1A4B9F] text-white';
+                  tagText = 'Em rota';
                 } else if (delivery.status === 'IN_TRANSIT') {
-                  tagColorClass = 'bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]'; tagText = 'Aguardando saída';
+                  tagColorClass = 'bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]';
+                  tagText = 'Aguardando saída';
                 }
 
                 return (
                   <div key={delivery.id} className="bg-white rounded-xl p-4 shadow-sm border border-gray-200">
                     <div className="flex justify-between items-start mb-2">
                       <div>
-                        <h3 className="text-[#1A4B9F] font-bold text-sm uppercase">{delivery.customer.name}</h3>
-                        <p className="text-gray-800 text-xs mt-1">{formatStreet(delivery.customer)}{delivery.customer.neighborhood ? `${formatStreet(delivery.customer) ? ' — ' : ''}${delivery.customer.neighborhood}` : ''}
-                          {delivery.customer.isRural && <span className="ml-1.5 inline-flex items-center gap-0.5 text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full"><Sprout size={10} /> SÍTIO{delivery.customer.latitude != null ? ' · localização salva' : ' · sem localização'}</span>}</p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="text-[#1A4B9F] font-bold text-sm uppercase">{delivery.customer.name}</h3>
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              deliveryOrigin === 'DELIVERY'
+                                ? 'bg-purple-50 text-purple-700 border-purple-200'
+                                : 'bg-teal-50 text-teal-700 border-teal-200'
+                            }`}
+                          >
+                            {deliveryOrigin === 'DELIVERY' ? (
+                              <>
+                                <Truck size={10} /> Delivery
+                              </>
+                            ) : (
+                              <>
+                                <Store size={10} /> Loja
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        <p className="text-gray-800 text-xs mt-1">
+                          {formatStreet(delivery.customer)}
+                          {delivery.customer.neighborhood
+                            ? `${formatStreet(delivery.customer) ? ' — ' : ''}${delivery.customer.neighborhood}`
+                            : ''}
+                          {delivery.customer.isRural && (
+                            <span className="ml-1.5 inline-flex items-center gap-0.5 text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full">
+                              <Sprout size={10} /> SÍTIO
+                              {delivery.customer.latitude != null ? ' · localização salva' : ' · sem localização'}
+                            </span>
+                          )}
+                        </p>
                       </div>
                       <div className="text-right">
                         <p className="text-gray-400 text-[10px]"># {delivery.id.substring(0, 5)}</p>
@@ -1098,14 +1513,26 @@ export function Caixa() {
                     )}
                     {delivery.description && (
                       <div className="bg-gray-50 border border-gray-100 p-2 rounded my-2">
-                        <p className="text-xs text-gray-600 font-medium"><span className="font-bold">Obs:</span> {delivery.description}</p>
+                        <p className="text-xs text-gray-600 font-medium">
+                          <span className="font-bold">Obs:</span> {delivery.description}
+                        </p>
                       </div>
                     )}
                     <div className="flex items-center gap-2 mt-3 flex-wrap">
-                      <span className="text-[#1A4B9F] font-medium bg-blue-50 px-2 py-1 rounded text-[10px] flex items-center gap-1"><Package size={12} /> {delivery.boxCount} vol.</span>
+                      <span className="text-[#1A4B9F] font-medium bg-blue-50 px-2 py-1 rounded text-[10px] flex items-center gap-1">
+                        <Package size={12} /> {delivery.boxCount} vol.
+                      </span>
                       <PaymentChips delivery={delivery} />
-                      {delivery.driver && <span className="text-white font-medium bg-[#E65100] px-2 py-1 rounded-full text-[10px]">Mot. {delivery.driver.name.split(' ')[0]}</span>}
-                      {tagText && <span className={`font-medium px-2 py-1 rounded-full text-[10px] ${tagColorClass}`}>{tagText}</span>}
+                      {delivery.driver && (
+                        <span className="text-white font-medium bg-[#E65100] px-2 py-1 rounded-full text-[10px]">
+                          Mot. {delivery.driver.name.split(' ')[0]}
+                        </span>
+                      )}
+                      {tagText && (
+                        <span className={`font-medium px-2 py-1 rounded-full text-[10px] ${tagColorClass}`}>
+                          {tagText}
+                        </span>
+                      )}
                       {isFromPreviousDay && (
                         <span className="font-semibold bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-full text-[10px]">
                           Dia {formatShortDate(delivery.createdAt)}
@@ -1115,8 +1542,12 @@ export function Caixa() {
 
                     {activeTab === 'PENDING' && !delivery.driver && (
                       <div className="mt-4 flex gap-2 flex-wrap">
-                        {drivers.map(driver => (
-                          <button key={driver.id} onClick={() => handleChangeDriver(delivery, driver.id)} className="flex-1 text-white text-xs font-semibold py-2 px-2 rounded transition bg-[#1A4B9F] hover:bg-blue-800">
+                        {drivers.map((driver) => (
+                          <button
+                            key={driver.id}
+                            onClick={() => handleChangeDriver(delivery, driver.id)}
+                            className="flex-1 text-white text-xs font-semibold py-2 px-2 rounded transition bg-[#1A4B9F] hover:bg-blue-800"
+                          >
                             Atribuir a {driver.name.split(' ')[0]}
                           </button>
                         ))}
@@ -1125,19 +1556,31 @@ export function Caixa() {
 
                     {delivery.status !== 'CANCELED' && (
                       <div className="mt-3 pt-3 border-t border-gray-100 flex items-center gap-2 flex-wrap">
-                        <button type="button" onClick={() => openEdit(delivery)} className="flex items-center gap-1 text-[11px] font-semibold text-[#1A4B9F] bg-blue-50 hover:bg-blue-100 px-2.5 py-1.5 rounded-md transition-colors">
+                        <button
+                          type="button"
+                          onClick={() => openEdit(delivery)}
+                          className="flex items-center gap-1 text-[11px] font-semibold text-[#1A4B9F] bg-blue-50 hover:bg-blue-100 px-2.5 py-1.5 rounded-md transition-colors"
+                        >
                           <Pencil size={12} /> Editar
                         </button>
                         <select
                           value={delivery.driver?.id ?? ''}
-                          onChange={e => handleChangeDriver(delivery, e.target.value)}
+                          onChange={(e) => handleChangeDriver(delivery, e.target.value)}
                           title="Trocar motorista"
                           className="text-[11px] font-semibold text-gray-700 border border-gray-300 rounded-md px-2 py-1.5 bg-white outline-none focus:border-[#1A4B9F]"
                         >
                           <option value="">Sem motorista</option>
-                          {drivers.map(driver => <option key={driver.id} value={driver.id}>Motorista: {driver.name.split(' ')[0]}</option>)}
+                          {drivers.map((driver) => (
+                            <option key={driver.id} value={driver.id}>
+                              Motorista: {driver.name.split(' ')[0]}
+                            </option>
+                          ))}
                         </select>
-                        <button type="button" onClick={() => openCancelModal(delivery)} className="ml-auto flex items-center gap-1 text-[11px] font-semibold text-[#E53E3E] bg-red-50 hover:bg-red-100 px-2.5 py-1.5 rounded-md transition-colors">
+                        <button
+                          type="button"
+                          onClick={() => openCancelModal(delivery)}
+                          className="ml-auto flex items-center gap-1 text-[11px] font-semibold text-[#E53E3E] bg-red-50 hover:bg-red-100 px-2.5 py-1.5 rounded-md transition-colors"
+                        >
                           <Ban size={12} /> Cancelar
                         </button>
                       </div>
@@ -1154,8 +1597,12 @@ export function Caixa() {
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[92vh]">
             <div className="bg-[#1A4B9F] text-white p-4 flex justify-between items-center">
-              <h3 className="font-bold flex items-center gap-2"><Pencil size={18} /> Editar entrega # {editing.id.substring(0, 5)}</h3>
-              <button onClick={() => setEditing(null)} className="text-blue-200 hover:text-white"><X size={20} /></button>
+              <h3 className="font-bold flex items-center gap-2">
+                <Pencil size={18} /> Editar entrega # {editing.id.substring(0, 5)}
+              </h3>
+              <button onClick={() => setEditing(null)} className="text-blue-200 hover:text-white">
+                <X size={20} />
+              </button>
             </div>
 
             <form onSubmit={handleSaveEdit} className="p-5 space-y-4 overflow-y-auto">
@@ -1164,39 +1611,124 @@ export function Caixa() {
                 <CustomerSearchSelect
                   customers={customers}
                   value={editForm.customerId}
-                  onChange={customerId => setEditForm(prev => ({ ...prev, customerId }))}
+                  onChange={(customerId) => setEditForm((prev) => ({ ...prev, customerId }))}
                   placeholder="Pesquisar cliente por nome ou bairro..."
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 mb-1">Origem do pedido</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditForm((prev) => ({ ...prev, origin: 'STORE' }))}
+                    className={`flex items-center justify-center gap-1.5 p-2.5 border-2 rounded-lg text-xs font-extrabold transition-all ${
+                      editForm.origin === 'STORE'
+                        ? 'bg-teal-50 border-teal-600 text-teal-900'
+                        : 'bg-white border-gray-300 text-gray-500'
+                    }`}
+                  >
+                    <Store size={15} /> LOJA
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditForm((prev) => ({ ...prev, origin: 'DELIVERY' }))}
+                    className={`flex items-center justify-center gap-1.5 p-2.5 border-2 rounded-lg text-xs font-extrabold transition-all ${
+                      editForm.origin === 'DELIVERY'
+                        ? 'bg-purple-50 border-purple-600 text-purple-900'
+                        : 'bg-white border-gray-300 text-gray-500'
+                    }`}
+                  >
+                    <Truck size={15} /> DELIVERY
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-gray-600 mb-1">Volumes / caixas</label>
-                  <input type="number" min={1} value={editForm.boxCount} onChange={e => setEditForm({ ...editForm, boxCount: parseInt(e.target.value, 10) || 1 })} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-sm" />
+                  <input
+                    type="number"
+                    min={1}
+                    value={editForm.boxCount}
+                    onChange={(e) => setEditForm({ ...editForm, boxCount: parseInt(e.target.value, 10) || 1 })}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-sm"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-gray-600 mb-1">Motorista</label>
-                  <select value={editForm.driverId} onChange={e => setEditForm({ ...editForm, driverId: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-sm">
+                  <select
+                    value={editForm.driverId}
+                    onChange={(e) => setEditForm({ ...editForm, driverId: e.target.value })}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-sm"
+                  >
                     <option value="">Sem motorista</option>
-                    {drivers.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                    {drivers.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={() => setEditForm({ ...editForm, isPaid: true, changeFor: '' })} className={`p-2.5 border-2 rounded-lg text-xs font-extrabold ${editForm.isPaid ? 'bg-green-50 border-green-500 text-green-800' : 'bg-white border-gray-300 text-gray-500'}`}>JÁ FOI PAGO</button>
-                <button type="button" onClick={() => setEditForm({ ...editForm, isPaid: false })} className={`p-2.5 border-2 rounded-lg text-xs font-extrabold ${!editForm.isPaid ? 'bg-[#FFF3E0] border-[#E65100] text-[#9A3412]' : 'bg-white border-gray-300 text-gray-500'}`}>RECEBER NA ENTREGA</button>
+                <button
+                  type="button"
+                  onClick={() => setEditForm({ ...editForm, isPaid: true, changeFor: '' })}
+                  className={`p-2.5 border-2 rounded-lg text-xs font-extrabold ${
+                    editForm.isPaid
+                      ? 'bg-green-50 border-green-500 text-green-800'
+                      : 'bg-white border-gray-300 text-gray-500'
+                  }`}
+                >
+                  JÁ FOI PAGO
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditForm({ ...editForm, isPaid: false })}
+                  className={`p-2.5 border-2 rounded-lg text-xs font-extrabold ${
+                    !editForm.isPaid
+                      ? 'bg-[#FFF3E0] border-[#E65100] text-[#9A3412]'
+                      : 'bg-white border-gray-300 text-gray-500'
+                  }`}
+                >
+                  RECEBER NA ENTREGA
+                </button>
               </div>
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">{editForm.isPaid ? 'Valor (R$) — já pago' : 'Valor a cobrar (R$) *'}</label>
-                  <input type="text" inputMode="decimal" placeholder="0,00" value={editForm.amount} onChange={e => setEditForm({ ...editForm, amount: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-sm font-bold" />
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">
+                    {editForm.isPaid ? 'Valor (R$) — já pago' : 'Valor a cobrar (R$) *'}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0,00"
+                    value={editForm.amount}
+                    onChange={(e) => setEditForm({ ...editForm, amount: e.target.value })}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-sm font-bold"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-gray-600 mb-1">Forma</label>
-                  <select value={editForm.payment} onChange={e => setEditForm({ ...editForm, payment: e.target.value, changeFor: e.target.value === 'Dinheiro' ? editForm.changeFor : '' })} className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-sm">
-                    {['Dinheiro', 'Cartão', 'Pix'].map(m => <option key={m} value={m}>{m}</option>)}
+                  <select
+                    value={editForm.payment}
+                    onChange={(e) =>
+                      setEditForm({
+                        ...editForm,
+                        payment: e.target.value,
+                        changeFor: e.target.value === 'Dinheiro' ? editForm.changeFor : '',
+                      })
+                    }
+                    className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-sm"
+                  >
+                    {['Dinheiro', 'Cartão', 'Pix'].map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -1204,16 +1736,31 @@ export function Caixa() {
               {!editForm.isPaid && editForm.payment === 'Dinheiro' && (
                 <div>
                   <label className="block text-xs font-semibold text-gray-600 mb-1">Troco para R$</label>
-                  <input type="text" inputMode="decimal" placeholder="0,00" value={editForm.changeFor} onChange={e => setEditForm({ ...editForm, changeFor: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-sm" />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0,00"
+                    value={editForm.changeFor}
+                    onChange={(e) => setEditForm({ ...editForm, changeFor: e.target.value })}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-sm"
+                  />
                 </div>
               )}
 
               <div>
                 <label className="block text-xs font-semibold text-gray-600 mb-1">Observação</label>
-                <textarea value={editForm.description} onChange={e => setEditForm({ ...editForm, description: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#1A4B9F] resize-none h-20" />
+                <textarea
+                  value={editForm.description}
+                  onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#1A4B9F] resize-none h-20"
+                />
               </div>
 
-              <button type="submit" disabled={savingEdit} className="w-full bg-[#1A4B9F] text-white font-bold text-sm py-3 rounded-lg shadow-sm hover:bg-blue-800 transition-colors disabled:opacity-50">
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="w-full bg-[#1A4B9F] text-white font-bold text-sm py-3 rounded-lg shadow-sm hover:bg-blue-800 transition-colors disabled:opacity-50"
+              >
                 {savingEdit ? 'Salvando...' : 'Salvar alterações'}
               </button>
             </form>
@@ -1225,12 +1772,18 @@ export function Caixa() {
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col max-h-[92vh]">
             <div className="bg-[#E53E3E] text-white p-4 flex justify-between items-center">
-              <h3 className="font-bold flex items-center gap-2"><Ban size={18} /> Justificar cancelamento</h3>
-              <button onClick={closeCancelModal} className="text-red-100 hover:text-white"><X size={20} /></button>
+              <h3 className="font-bold flex items-center gap-2">
+                <Ban size={18} /> Justificar cancelamento
+              </h3>
+              <button onClick={closeCancelModal} className="text-red-100 hover:text-white">
+                <X size={20} />
+              </button>
             </div>
             <div className="p-5 space-y-4 overflow-y-auto">
               <div className="bg-gray-50 border border-gray-200 rounded-lg p-3">
-                <p className="text-[11px] font-semibold text-gray-500 uppercase">Entrega #{canceling.id.substring(0, 5)}</p>
+                <p className="text-[11px] font-semibold text-gray-500 uppercase">
+                  Entrega #{canceling.id.substring(0, 5)}
+                </p>
                 <p className="text-sm font-bold text-gray-800 mt-0.5">{canceling.customer.name}</p>
                 <p className="text-xs text-gray-500">{formatDestination(canceling.customer)}</p>
               </div>
@@ -1246,7 +1799,7 @@ export function Caixa() {
                   Selecione o motivo do cancelamento *
                 </label>
                 <div className="flex flex-wrap gap-2">
-                  {CANCEL_REASONS.map(preset => {
+                  {CANCEL_REASONS.map((preset) => {
                     const active = selectedCancelPreset === preset;
                     return (
                       <button
@@ -1277,7 +1830,7 @@ export function Caixa() {
                 </label>
                 <textarea
                   value={cancelReason}
-                  onChange={e => {
+                  onChange={(e) => {
                     setCancelReason(e.target.value);
                     setCancelError('');
                   }}
@@ -1330,15 +1883,21 @@ export function Caixa() {
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[92vh]">
             <div className="bg-[#1A4B9F] text-white p-4 flex justify-between items-center">
-              <h3 className="font-bold flex items-center gap-2"><MapPin size={18} /> Cadastrar Novo Cliente</h3>
-              <button onClick={resetCustomerModal} className="text-blue-200 hover:text-white"><X size={20} /></button>
+              <h3 className="font-bold flex items-center gap-2">
+                <MapPin size={18} /> Cadastrar Novo Cliente
+              </h3>
+              <button onClick={resetCustomerModal} className="text-blue-200 hover:text-white">
+                <X size={20} />
+              </button>
             </div>
 
             <form onSubmit={handleCreateCustomer} className="p-5 space-y-4 overflow-y-auto">
               <button
                 type="button"
-                onClick={() => setIsRural(v => !v)}
-                className={`w-full flex items-start gap-3 text-left p-3 rounded-lg border-2 transition-colors ${isRural ? 'bg-amber-50 border-amber-400' : 'bg-white border-gray-200 hover:bg-gray-50'}`}
+                onClick={() => setIsRural((v) => !v)}
+                className={`w-full flex items-start gap-3 text-left p-3 rounded-lg border-2 transition-colors ${
+                  isRural ? 'bg-amber-50 border-amber-400' : 'bg-white border-gray-200 hover:bg-gray-50'
+                }`}
               >
                 <Sprout size={20} className={isRural ? 'text-amber-600 mt-0.5' : 'text-gray-400 mt-0.5'} />
                 <span className="flex-1">
@@ -1351,7 +1910,11 @@ export function Caixa() {
                       : 'Toque se o cliente mora em sítio, sem rua/número formal.'}
                   </span>
                 </span>
-                <span className={`mt-0.5 w-9 h-5 rounded-full flex items-center px-0.5 transition-colors ${isRural ? 'bg-amber-500 justify-end' : 'bg-gray-300 justify-start'}`}>
+                <span
+                  className={`mt-0.5 w-9 h-5 rounded-full flex items-center px-0.5 transition-colors ${
+                    isRural ? 'bg-amber-500 justify-end' : 'bg-gray-300 justify-start'
+                  }`}
+                >
                   <span className="w-4 h-4 bg-white rounded-full shadow" />
                 </span>
               </button>
@@ -1359,26 +1922,55 @@ export function Caixa() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-gray-600 mb-1">Nome do Cliente / Local *</label>
-                  <input required autoFocus type="text" value={newCustomer.name} onChange={e => setNewCustomer({ ...newCustomer, name: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm" placeholder="Ex: Dona Maria / Mercado Central" />
+                  <input
+                    required
+                    autoFocus
+                    type="text"
+                    value={newCustomer.name}
+                    onChange={(e) => setNewCustomer({ ...newCustomer, name: e.target.value })}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
+                    placeholder="Ex: Dona Maria / Mercado Central"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-gray-600 mb-1">Telefone / WhatsApp</label>
-                  <input type="text" value={newCustomer.phone} onChange={e => setNewCustomer({ ...newCustomer, phone: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm" placeholder="(13) 99999-9999" />
+                  <input
+                    type="text"
+                    value={newCustomer.phone}
+                    onChange={(e) => setNewCustomer({ ...newCustomer, phone: e.target.value })}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
+                    placeholder="(13) 99999-9999"
+                  />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-gray-600 mb-1">Cidade *</label>
-                  <select value={selectedCity} onChange={e => handleCityChange(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm">
-                    {CIDADES_VALE.map(city => <option key={city} value={city}>{city === 'Outra' ? 'Outra cidade...' : `${city} - SP`}</option>)}
+                  <select
+                    value={selectedCity}
+                    onChange={(e) => handleCityChange(e.target.value)}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
+                  >
+                    {CIDADES_VALE.map((city) => (
+                      <option key={city} value={city}>
+                        {city === 'Outra' ? 'Outra cidade...' : `${city} - SP`}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
                 {selectedCity === 'Outra' && (
                   <div>
                     <label className="block text-xs font-semibold text-gray-600 mb-1">Qual Cidade? *</label>
-                    <input required type="text" value={customCity} onChange={e => setCustomCity(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm" placeholder="Digite o nome da cidade" />
+                    <input
+                      required
+                      type="text"
+                      value={customCity}
+                      onChange={(e) => setCustomCity(e.target.value)}
+                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
+                      placeholder="Digite o nome da cidade"
+                    />
                   </div>
                 )}
 
@@ -1402,17 +1994,21 @@ export function Caixa() {
                     <select
                       required
                       value={rawNeighborhood}
-                      onChange={e => setRawNeighborhood(e.target.value)}
+                      onChange={(e) => setRawNeighborhood(e.target.value)}
                       className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
                     >
-                      {BAIRROS_REGISTRO.map(bairro => <option key={bairro} value={bairro}>{bairro}</option>)}
+                      {BAIRROS_REGISTRO.map((bairro) => (
+                        <option key={bairro} value={bairro}>
+                          {bairro}
+                        </option>
+                      ))}
                     </select>
                   ) : (
                     <input
                       required
                       type="text"
                       value={rawNeighborhood}
-                      onChange={e => setRawNeighborhood(e.target.value)}
+                      onChange={(e) => setRawNeighborhood(e.target.value)}
                       className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
                       placeholder={`Digite o bairro em ${activeCityName}`}
                     />
@@ -1422,32 +2018,78 @@ export function Caixa() {
 
               <div className="grid grid-cols-3 gap-4">
                 <div className="col-span-2 relative">
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">{isRural ? 'Rua / Estrada (opcional)' : 'Rua / Logradouro *'}</label>
-                  <input required={!isRural} type="text" value={newCustomer.street} onChange={e => { setNewCustomer({ ...newCustomer, street: e.target.value }); setShowSuggestions(true); }} onBlur={() => setTimeout(() => setShowSuggestions(false), 200)} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm" placeholder="Digite o nome da rua..." />
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">
+                    {isRural ? 'Rua / Estrada (opcional)' : 'Rua / Logradouro *'}
+                  </label>
+                  <input
+                    required={!isRural}
+                    type="text"
+                    value={newCustomer.street}
+                    onChange={(e) => {
+                      setNewCustomer({ ...newCustomer, street: e.target.value });
+                      setShowSuggestions(true);
+                    }}
+                    onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
+                    placeholder="Digite o nome da rua..."
+                  />
 
                   {showSuggestions && streetSuggestions.length > 0 && (
                     <ul className="absolute z-30 mt-1 max-h-44 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg">
                       {streetSuggestions.map((item, idx) => (
-                        <li key={`${item.cep}-${idx}`} onMouseDown={() => handleSelectSuggestion(item)} className="cursor-pointer border-b border-gray-100 px-3 py-2 text-xs hover:bg-blue-50 last:border-none">
+                        <li
+                          key={`${item.cep}-${idx}`}
+                          onMouseDown={() => handleSelectSuggestion(item)}
+                          className="cursor-pointer border-b border-gray-100 px-3 py-2 text-xs hover:bg-blue-50 last:border-none"
+                        >
                           <p className="font-semibold text-gray-800">{item.logradouro}</p>
-                          <p className="text-[11px] text-gray-500">{item.bairro ? `${item.bairro} • ` : ''}CEP: {item.cep}</p>
+                          <p className="text-[11px] text-gray-500">
+                            {item.bairro ? `${item.bairro} • ` : ''}CEP: {item.cep}
+                          </p>
                         </li>
                       ))}
                     </ul>
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">{isRural ? 'Número (opc.)' : 'Número *'}</label>
-                  <input required={!isRural} type="text" value={newCustomer.number} onChange={e => setNewCustomer({ ...newCustomer, number: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm" placeholder="Ex: 123" />
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">
+                    {isRural ? 'Número (opc.)' : 'Número *'}
+                  </label>
+                  <input
+                    required={!isRural}
+                    type="text"
+                    value={newCustomer.number}
+                    onChange={(e) => setNewCustomer({ ...newCustomer, number: e.target.value })}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
+                    placeholder="Ex: 123"
+                  />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">{isRural ? 'Como chegar / referência (ajuda o motorista na 1ª vez)' : 'Ponto de Referência (opcional)'}</label>
-                <input type="text" value={newCustomer.reference} onChange={e => setNewCustomer({ ...newCustomer, reference: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm" placeholder={isRural ? 'Ex: Estrada do Rocio, km 3, porteira verde depois da igreja' : 'Ex: Próximo à praça, portão azul...'} />
+                <label className="block text-xs font-semibold text-gray-600 mb-1">
+                  {isRural
+                    ? 'Como chegar / referência (ajuda o motorista na 1ª vez)'
+                    : 'Ponto de Referência (opcional)'}
+                </label>
+                <input
+                  type="text"
+                  value={newCustomer.reference}
+                  onChange={(e) => setNewCustomer({ ...newCustomer, reference: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
+                  placeholder={
+                    isRural
+                      ? 'Ex: Estrada do Rocio, km 3, porteira verde depois da igreja'
+                      : 'Ex: Próximo à praça, portão azul...'
+                  }
+                />
               </div>
 
-              <button type="submit" disabled={loadingCustomer} className="w-full bg-[#1A4B9F] text-white font-bold text-sm py-3 mt-2 rounded-lg shadow-sm hover:bg-blue-800 active:bg-blue-900 transition-colors disabled:opacity-50">
+              <button
+                type="submit"
+                disabled={loadingCustomer}
+                className="w-full bg-[#1A4B9F] text-white font-bold text-sm py-3 mt-2 rounded-lg shadow-sm hover:bg-blue-800 active:bg-blue-900 transition-colors disabled:opacity-50"
+              >
                 {loadingCustomer ? 'Salvando...' : 'Salvar e Selecionar'}
               </button>
             </form>

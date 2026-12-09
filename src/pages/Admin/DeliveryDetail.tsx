@@ -12,12 +12,14 @@ import {
   MapPin,
   Package,
   Phone,
+  RefreshCw,
+  Store,
   Timer,
   Truck,
 } from 'lucide-react';
 import { PaymentPanel } from '../../components/ui/PaymentBadges';
 import type { PaymentInfo } from '../../components/ui/PaymentBadges';
-import type { HistoryFilters } from './index';
+import type { HistoryFilters, OrderOrigin } from './index';
 import { MarketBadge } from '../../components/ui/MarketBadge';
 
 interface DeliveryAttempt {
@@ -34,6 +36,7 @@ interface DeliveryAttempt {
 interface DetailDelivery extends PaymentInfo {
   id: string;
   status: string;
+  origin?: OrderOrigin;
   createdAt: string;
   assignedAt: string | null;
   startedAt: string | null;
@@ -71,11 +74,19 @@ interface TimelineStep {
   at: string | null;
   note: string | null;
   done: boolean;
-  variant?: 'default' | 'warning' | 'danger';
+  variant?: 'default' | 'warning' | 'danger' | 'reassign';
+  coords?: { latitude: number; longitude: number } | null;
 }
 
+const getOrderOrigin = (origin?: OrderOrigin): OrderOrigin =>
+  origin === 'DELIVERY' ? 'DELIVERY' : 'STORE';
+
 const formatClockWithSeconds = (iso: string) =>
-  new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  new Date(iso).toLocaleTimeString('pt-BR', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
 
 const formatFullDate = (iso: string) => new Date(iso).toLocaleDateString('pt-BR');
 
@@ -88,6 +99,12 @@ const formatSpan = (fromIso: string, toIso: string) => {
   const m = minutes % 60;
   return m === 0 ? `${h}h` : `${h}h ${m}min`;
 };
+
+const hasPoint = (lat?: number | null, lng?: number | null) =>
+  typeof lat === 'number' && typeof lng === 'number';
+
+const toCoords = (lat?: number | null, lng?: number | null) =>
+  hasPoint(lat, lng) ? { latitude: lat as number, longitude: lng as number } : null;
 
 const getStatusBadge = (delivery: DetailDelivery) => {
   if (delivery.status === 'CANCELED') {
@@ -103,10 +120,21 @@ const getStatusBadge = (delivery: DetailDelivery) => {
     return { label: 'Em rota', cls: 'bg-[#1A4B9F] text-white' };
   }
   if (delivery.status === 'IN_TRANSIT') {
-    return { label: 'Aguardando saída', cls: 'bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]' };
+    return {
+      label: 'Aguardando saída',
+      cls: 'bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]',
+    };
   }
   return { label: 'Pendente', cls: 'bg-gray-100 text-gray-600 border border-gray-200' };
 };
+
+const LIFECYCLE_ACTIONS = new Set([
+  'ASSIGNED',
+  'REASSIGNED',
+  'UNASSIGNED',
+  'STARTED',
+  'DELIVERED',
+]);
 
 const buildTimeline = (delivery: DetailDelivery): TimelineStep[] => {
   const {
@@ -121,6 +149,180 @@ const buildTimeline = (delivery: DetailDelivery): TimelineStep[] => {
     attempts,
   } = delivery;
 
+  const orderedAttempts = [...(attempts ?? [])].sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+  );
+
+  const hasRichLifecycle = orderedAttempts.some((a) => LIFECYCLE_ACTIONS.has(a.action));
+
+  if (hasRichLifecycle) {
+    const steps: TimelineStep[] = [
+      {
+        key: 'created',
+        title: 'Pedido registrado no caixa',
+        at: createdAt,
+        note: null,
+        done: true,
+      },
+    ];
+
+    let lastTimestamp = createdAt;
+    let postponeCount = 0;
+
+    orderedAttempts.forEach((event) => {
+      const span = formatSpan(lastTimestamp, event.createdAt);
+      const eventCoords = toCoords(event.latitude, event.longitude);
+
+      if (event.action === 'ASSIGNED') {
+        steps.push({
+          key: `event-${event.id}`,
+          title: event.driver
+            ? `Atribuída ao motorista ${event.driver.name}`
+            : event.reason || 'Motorista atribuído',
+          at: event.createdAt,
+          note: `Esperou ${span} no caixa`,
+          done: true,
+          coords: eventCoords,
+        });
+        lastTimestamp = event.createdAt;
+      } else if (event.action === 'REASSIGNED') {
+        steps.push({
+          key: `event-${event.id}`,
+          title: event.driver
+            ? `Reatribuída para o motorista ${event.driver.name}`
+            : 'Reatribuída para outro motorista',
+          at: event.createdAt,
+          note: `${event.reason} · ${span} após a etapa anterior`,
+          done: true,
+          variant: 'reassign',
+          coords: eventCoords,
+        });
+        lastTimestamp = event.createdAt;
+      } else if (event.action === 'UNASSIGNED') {
+        steps.push({
+          key: `event-${event.id}`,
+          title: event.reason || 'Motorista removido da entrega',
+          at: event.createdAt,
+          note: 'Entrega voltou a aguardar motorista',
+          done: true,
+          variant: 'warning',
+        });
+        lastTimestamp = event.createdAt;
+      } else if (event.action === 'STARTED') {
+        steps.push({
+          key: `event-${event.id}`,
+          title: event.driver
+            ? `Motorista ${event.driver.name} iniciou a entrega`
+            : 'Motorista iniciou a entrega',
+          at: event.createdAt,
+          note: `Saiu ${span} após a atribuição`,
+          done: true,
+          coords: eventCoords,
+        });
+        lastTimestamp = event.createdAt;
+      } else if (event.action === 'POSTPONED') {
+        postponeCount += 1;
+        steps.push({
+          key: `event-${event.id}`,
+          title: `Tentativa #${postponeCount} adiada${event.driver ? ` por ${event.driver.name}` : ''}`,
+          at: event.createdAt,
+          note: `Motivo: ${event.reason} · ${span} em tentativa`,
+          done: true,
+          variant: 'warning',
+          coords: eventCoords,
+        });
+        lastTimestamp = event.createdAt;
+      } else if (event.action === 'DELIVERED') {
+        steps.push({
+          key: `event-${event.id}`,
+          title: event.driver
+            ? `Entrega concluída por ${event.driver.name}`
+            : 'Entrega concluída',
+          at: event.createdAt,
+          note: `${span} em rota`,
+          done: true,
+          coords: eventCoords,
+        });
+        lastTimestamp = event.createdAt;
+      } else if (event.action === 'CANCELED') {
+        steps.push({
+          key: `event-${event.id}`,
+          title: 'Entrega cancelada',
+          at: event.createdAt,
+          note: `Motivo: ${event.reason}`,
+          done: true,
+          variant: 'danger',
+        });
+        lastTimestamp = event.createdAt;
+      }
+    });
+
+    if (status === 'CANCELED') {
+      if (!orderedAttempts.some((a) => a.action === 'CANCELED')) {
+        steps.push({
+          key: 'canceled',
+          title: 'Entrega cancelada',
+          at: canceledAt ?? null,
+          note: cancelReason ? `Motivo: ${cancelReason}` : 'Motivo não informado',
+          done: true,
+          variant: 'danger',
+        });
+      }
+      return steps;
+    }
+
+    if (status === 'PENDING' && !driver) {
+      steps.push({
+        key: 'pending-driver',
+        title: 'Aguardando atribuição de motorista',
+        at: null,
+        note: null,
+        done: false,
+      });
+    }
+
+    if (status === 'POSTPONED') {
+      steps.push({
+        key: 'pending-reassign',
+        title: driver
+          ? `Aguardando nova saída (${driver.name}) ou reatribuição`
+          : 'Aguardando reatribuição para outro motorista',
+        at: null,
+        note: null,
+        done: false,
+      });
+    }
+
+    if (status === 'IN_TRANSIT' && !startedAt) {
+      steps.push({
+        key: 'pending-start',
+        title: driver
+          ? `Aguardando motorista ${driver.name} iniciar a entrega`
+          : 'Aguardando motorista iniciar a entrega',
+        at: null,
+        note: null,
+        done: false,
+      });
+    }
+
+    if (status !== 'DELIVERED') {
+      steps.push({
+        key: 'pending-finish',
+        title: 'Entrega concluída',
+        at: null,
+        note: null,
+        done: false,
+      });
+    }
+
+    return steps;
+  }
+
+  const postponeAttempts = orderedAttempts.filter((a) => a.action === 'POSTPONED');
+  const firstAttemptDriver = postponeAttempts[0]?.driver ?? null;
+  const wasReassignedLegacy =
+    Boolean(firstAttemptDriver && driver && firstAttemptDriver.id !== driver.id);
+
   let assignedNote: string | null = 'Ainda sem motorista';
   if (driver && assignedAt) assignedNote = `Esperou ${formatSpan(createdAt, assignedAt)} no caixa`;
   else if (driver) assignedNote = 'Horário da atribuição não registrado';
@@ -133,20 +335,27 @@ const buildTimeline = (delivery: DetailDelivery): TimelineStep[] => {
       note: null,
       done: true,
     },
-    {
+  ];
+
+  if (wasReassignedLegacy && firstAttemptDriver) {
+    steps.push({
+      key: 'first-driver',
+      title: `Primeira tentativa com motorista ${firstAttemptDriver.name}`,
+      at: null,
+      note: null,
+      done: true,
+    });
+  } else {
+    steps.push({
       key: 'assigned',
       title: driver ? `Atribuída ao motorista ${driver.name}` : 'Ainda sem motorista',
       at: driver ? assignedAt : null,
       note: assignedNote,
       done: Boolean(driver),
-    },
-  ];
+    });
+  }
 
-  const orderedAttempts = [...(attempts ?? [])].sort(
-    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
-  );
-
-  orderedAttempts.forEach((attempt, index) => {
+  postponeAttempts.forEach((attempt, index) => {
     steps.push({
       key: `attempt-${attempt.id}`,
       title: `Tentativa #${index + 1} adiada${attempt.driver ? ` por ${attempt.driver.name}` : ''}`,
@@ -154,8 +363,20 @@ const buildTimeline = (delivery: DetailDelivery): TimelineStep[] => {
       note: `Motivo: ${attempt.reason}`,
       done: true,
       variant: 'warning',
+      coords: toCoords(attempt.latitude, attempt.longitude),
     });
   });
+
+  if (wasReassignedLegacy && driver) {
+    steps.push({
+      key: 'reassigned-legacy',
+      title: `Reatribuída para o motorista ${driver.name}`,
+      at: assignedAt,
+      note: firstAttemptDriver ? `Anterior: ${firstAttemptDriver.name}` : null,
+      done: true,
+      variant: 'reassign',
+    });
+  }
 
   if (status === 'CANCELED') {
     steps.push({
@@ -171,25 +392,25 @@ const buildTimeline = (delivery: DetailDelivery): TimelineStep[] => {
 
   steps.push({
     key: 'started',
-    title: 'Motorista iniciou a entrega',
+    title: driver ? `Motorista ${driver.name} iniciou a entrega` : 'Motorista iniciou a entrega',
     at: startedAt,
-    note: startedAt && assignedAt ? `Saiu ${formatSpan(assignedAt, startedAt)} após a atribuição` : null,
+    note:
+      startedAt && assignedAt ? `Saiu ${formatSpan(assignedAt, startedAt)} após a atribuição` : null,
     done: Boolean(startedAt),
+    coords: toCoords(delivery.startLatitude, delivery.startLongitude),
   });
 
   steps.push({
     key: 'finished',
-    title: 'Entrega concluída',
+    title: driver ? `Entrega concluída por ${driver.name}` : 'Entrega concluída',
     at: finishedAt,
     note: finishedAt && startedAt ? `${formatSpan(startedAt, finishedAt)} em rota` : null,
     done: Boolean(finishedAt),
+    coords: toCoords(delivery.endLatitude, delivery.endLongitude),
   });
 
   return steps;
 };
-
-const hasPoint = (lat?: number | null, lng?: number | null) =>
-  typeof lat === 'number' && typeof lng === 'number';
 
 export function DeliveryDetail() {
   const { id } = useParams<{ id: string }>();
@@ -203,37 +424,37 @@ export function DeliveryDetail() {
   const API_URL = import.meta.env.VITE_API_URL;
 
   useEffect(() => {
-      if (!id) return;
+    if (!id) return;
 
-      let active = true;
+    let active = true;
 
-      const loadDelivery = async () => {
+    const loadDelivery = async () => {
+      try {
+        const response = await axios.get(`${API_URL}/deliveries/${id}`);
+        if (active) setDelivery(response.data);
+      } catch {
         try {
-          const response = await axios.get(`${API_URL}/deliveries/${id}`);
-          if (active) setDelivery(response.data);
-        } catch {
-          try {
-            const response = await axios.get(`${API_URL}/deliveries`);
-            const list: DetailDelivery[] = Array.isArray(response.data) ? response.data : [];
-            if (active) setDelivery(list.find((d) => d.id === id) ?? null);
-          } catch (error) {
-            console.error(error);
-          }
-        } finally {
-          if (active) setLoading(false);
+          const response = await axios.get(`${API_URL}/deliveries`);
+          const list: DetailDelivery[] = Array.isArray(response.data) ? response.data : [];
+          if (active) setDelivery(list.find((d) => d.id === id) ?? null);
+        } catch (error) {
+          console.error(error);
         }
-      };
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
 
+    void loadDelivery();
+    const interval = setInterval(() => {
       void loadDelivery();
-      const interval = setInterval(() => {
-        void loadDelivery();
-      }, 10000);
+    }, 10000);
 
-      return () => {
-        active = false;
-        clearInterval(interval);
-      };
-    }, [API_URL, id]);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [API_URL, id]);
 
   const handleBack = () => {
     if (state?.from === 'history') {
@@ -281,20 +502,40 @@ export function DeliveryDetail() {
   }
 
   const badge = getStatusBadge(delivery);
+  const deliveryOrigin = getOrderOrigin(delivery.origin);
   const steps = buildTimeline(delivery);
   const customer = delivery.customer;
   const address = [customer.street, customer.number].filter(Boolean).join(', ');
   const showStartPoint = hasPoint(delivery.startLatitude, delivery.startLongitude);
   const showEndPoint = hasPoint(delivery.endLatitude, delivery.endLongitude);
-  const attempts = delivery.attempts ?? [];
+  const postponeAttempts = (delivery.attempts ?? []).filter((a) => a.action === 'POSTPONED');
 
   return (
     <div className="max-w-3xl w-full mx-auto flex flex-col gap-5 pb-8">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         {backButton}
-        <span className={`font-bold px-3 py-1.5 rounded-full text-xs ${badge.cls}`}>
-          {badge.label}
-        </span>
+        <div className="flex items-center gap-2 flex-wrap">
+          <span
+            className={`inline-flex items-center gap-1.5 font-bold px-3 py-1.5 rounded-full text-xs border ${
+              deliveryOrigin === 'DELIVERY'
+                ? 'bg-purple-50 text-purple-700 border-purple-200'
+                : 'bg-teal-50 text-teal-700 border-teal-200'
+            }`}
+          >
+            {deliveryOrigin === 'DELIVERY' ? (
+              <>
+                <Truck size={13} /> Delivery
+              </>
+            ) : (
+              <>
+                <Store size={13} /> Loja
+              </>
+            )}
+          </span>
+          <span className={`font-bold px-3 py-1.5 rounded-full text-xs ${badge.cls}`}>
+            {badge.label}
+          </span>
+        </div>
       </div>
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
@@ -369,33 +610,22 @@ export function DeliveryDetail() {
         </div>
       </div>
 
-      {attempts.length > 0 && (
+      {postponeAttempts.length > 0 && (
         <div className="bg-white rounded-xl shadow-sm border border-orange-200 p-5">
           <h3 className="text-xs font-bold text-orange-800 uppercase tracking-wider mb-4 flex items-center gap-1.5">
-            <AlertTriangle size={14} /> Adiamentos registrados ({attempts.length})
+            <AlertTriangle size={14} /> Tentativas adiadas ({postponeAttempts.length})
           </h3>
           <div className="space-y-3">
-            {attempts.map((attempt) => {
+            {postponeAttempts.map((attempt, idx) => {
               const hasAttemptPoint = hasPoint(attempt.latitude, attempt.longitude);
-              const isCancelAttempt = attempt.action === 'CANCELED';
               return (
                 <div
                   key={attempt.id}
-                  className={`rounded-xl border p-4 space-y-2 ${
-                    isCancelAttempt
-                      ? 'border-red-200 bg-red-50/70'
-                      : 'border-orange-200 bg-orange-50/70'
-                  }`}
+                  className="rounded-xl border border-orange-200 bg-orange-50/70 p-4 space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span
-                      className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
-                        isCancelAttempt
-                          ? 'bg-red-100 text-red-800'
-                          : 'bg-orange-100 text-orange-800'
-                      }`}
-                    >
-                      {isCancelAttempt ? 'Cancelada pelo motorista' : 'Adiada pelo motorista'}
+                    <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-orange-100 text-orange-800">
+                      Tentativa #{postponeAttempts.length - idx} adiada pelo motorista
                     </span>
                     <span className="text-xs text-gray-500 font-semibold">
                       {formatClockWithSeconds(attempt.createdAt)} ·{' '}
@@ -440,7 +670,7 @@ export function DeliveryDetail() {
                       rel="noreferrer"
                       className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A4B9F] bg-white border border-blue-200 hover:bg-blue-50 px-3 py-1 rounded-full transition-colors"
                     >
-                      <MapPin size={12} /> Ver local da ocorrência no mapa
+                      <MapPin size={12} /> Ver local da tentativa no mapa
                     </a>
                   )}
                 </div>
@@ -455,7 +685,7 @@ export function DeliveryDetail() {
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
         <div className="flex items-center justify-between gap-3 mb-5 flex-wrap">
           <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider">
-            Linha do tempo
+            Histórico completo do processo
           </h3>
           {delivery.finishedAt && (
             <span className="flex items-center gap-1.5 text-xs font-bold text-green-700 bg-green-50 border border-green-200 px-3 py-1 rounded-full">
@@ -474,9 +704,11 @@ export function DeliveryDetail() {
                       ? 'bg-red-200'
                       : step.variant === 'warning'
                         ? 'bg-orange-200'
-                        : step.done
-                          ? 'bg-green-200'
-                          : 'bg-gray-200'
+                        : step.variant === 'reassign'
+                          ? 'bg-indigo-200'
+                          : step.done
+                            ? 'bg-green-200'
+                            : 'bg-gray-200'
                   }`}
                 />
               )}
@@ -485,6 +717,10 @@ export function DeliveryDetail() {
                   <Ban size={28} className="text-[#E53E3E]" />
                 ) : step.variant === 'warning' ? (
                   <AlertTriangle size={28} className="text-orange-500" />
+                ) : step.variant === 'reassign' ? (
+                  <div className="w-7 h-7 rounded-full bg-indigo-100 border border-indigo-300 flex items-center justify-center">
+                    <RefreshCw size={15} className="text-[#1A4B9F]" />
+                  </div>
                 ) : step.done ? (
                   <CheckCircle2 size={28} className="text-green-600" />
                 ) : (
@@ -497,9 +733,11 @@ export function DeliveryDetail() {
                     ? 'text-red-700'
                     : step.variant === 'warning'
                       ? 'text-orange-800'
-                      : step.done
-                        ? 'text-gray-800'
-                        : 'text-gray-400'
+                      : step.variant === 'reassign'
+                        ? 'text-[#1A4B9F]'
+                        : step.done
+                          ? 'text-gray-800'
+                          : 'text-gray-400'
                 }`}
               >
                 {step.title}
@@ -518,11 +756,23 @@ export function DeliveryDetail() {
                       ? 'text-red-600 font-medium'
                       : step.variant === 'warning'
                         ? 'text-orange-700 font-medium'
-                        : 'text-gray-500'
+                        : step.variant === 'reassign'
+                          ? 'text-indigo-700 font-medium'
+                          : 'text-gray-500'
                   }`}
                 >
                   {step.note}
                 </p>
+              )}
+              {step.coords && (
+                <a
+                  href={`https://www.google.com/maps?q=${step.coords.latitude},${step.coords.longitude}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1A4B9F] hover:underline mt-1"
+                >
+                  <MapPin size={11} /> Ver localização desta etapa
+                </a>
               )}
             </li>
           ))}
@@ -537,7 +787,7 @@ export function DeliveryDetail() {
                 rel="noreferrer"
                 className="flex items-center gap-1.5 text-xs font-semibold text-[#1A4B9F] bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-full transition-colors"
               >
-                <MapPin size={12} /> Ponto de saída
+                <MapPin size={12} /> Último ponto de saída
               </a>
             )}
             {showEndPoint && (

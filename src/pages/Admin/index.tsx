@@ -1,50 +1,130 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
 import axios from 'axios';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Package, CheckCircle2, Clock, Hourglass, Route, Circle, Loader2, WifiOff, AlertTriangle, Users, UserPlus, X, Trash2, Shield, Calendar, Search, MapPin, ChevronRight, Store, Pencil, Crosshair, User, Sprout } from 'lucide-react';
+import {
+  Package,
+  CheckCircle2,
+  Clock,
+  Hourglass,
+  Route,
+  Circle,
+  Loader2,
+  WifiOff,
+  AlertTriangle,
+  Users,
+  UserPlus,
+  X,
+  Trash2,
+  Shield,
+  Calendar,
+  Search,
+  MapPin,
+  ChevronRight,
+  Store,
+  Pencil,
+  Crosshair,
+  User,
+  Sprout,
+  Truck,
+  RefreshCw,
+} from 'lucide-react';
 import { DeliveryMap } from '../../components/ui/DeliveryMap';
 import { PaymentChips } from '../../components/ui/PaymentBadges';
 import { formatBRL } from '../../utils/money';
 import { MarketBadge } from '../../components/ui/MarketBadge';
 import { getRoleLabel } from '../../utils/auth';
 
+export type OrderOrigin = 'STORE' | 'DELIVERY';
+
+export interface DashboardDeliveryAttempt {
+  id: string;
+  action: string;
+  reason: string;
+  createdAt: string;
+  driver?: { id: string; name: string } | null;
+}
+
 export interface DashboardDelivery {
-  id: string; status: string; createdAt: string; startedAt: string | null; finishedAt: string | null;
-  assignedAt: string | null; startLatitude: number | null; startLongitude: number | null;
-  endLatitude: number | null; endLongitude: number | null; driverId: string | null;
+  id: string;
+  status: string;
+  origin?: OrderOrigin;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  assignedAt: string | null;
+  startLatitude: number | null;
+  startLongitude: number | null;
+  endLatitude: number | null;
+  endLongitude: number | null;
+  driverId: string | null;
   customer: { name: string; neighborhood: string; street?: string; number?: string };
   driver: { id: string; name: string } | null;
-  isPaid?: boolean; amount?: number | null; paymentMethod?: string; changeFor?: number | null;
-  boxCount?: number; description?: string | null;
-  tripId?: string | null; cancelReason?: string | null;
-  marketId?: string | null; market?: { id: string; name: string } | null;
+  attempts?: DashboardDeliveryAttempt[];
+  isPaid?: boolean;
+  amount?: number | null;
+  paymentMethod?: string;
+  changeFor?: number | null;
+  boxCount?: number;
+  description?: string | null;
+  tripId?: string | null;
+  cancelReason?: string | null;
+  marketId?: string | null;
+  market?: { id: string; name: string } | null;
 }
 
 export interface DashboardTrip {
-  id: string; driverId: string; leftAt: string; returnedAt: string | null; estimated: boolean;
+  id: string;
+  driverId: string;
+  leftAt: string;
+  returnedAt: string | null;
+  estimated: boolean;
   marketId?: string | null;
 }
 
 export interface TripView {
-  id: string; numero: number; dataReferencia: string; primeiraSaida: string | null;
-  retornoBase: string | null; aindaFora: boolean; qtdEntregas: number; tempoForaMercado: number;
-  estimado: boolean; aguardandoSaida: boolean; entregas: DashboardDelivery[];
+  id: string;
+  numero: number;
+  dataReferencia: string;
+  primeiraSaida: string | null;
+  retornoBase: string | null;
+  aindaFora: boolean;
+  qtdEntregas: number;
+  tempoForaMercado: number;
+  estimado: boolean;
+  aguardandoSaida: boolean;
+  entregas: DashboardDelivery[];
 }
 
 export interface HistoryFilters {
-  startDate: string; endDate: string; driver: string; status: string; search: string;
+  startDate: string;
+  endDate: string;
+  driver: string;
+  status: string;
+  origin: 'ALL' | OrderOrigin;
+  search: string;
 }
 
 export interface DashboardDriver {
-  id: string; name: string; status: 'EM_ROTA' | 'VOLTANDO' | 'NO_MERCADO' | 'INDEFINIDO'; queuedCount?: number; openTripLeftAt?: string | null; connectionStatus: 'ONLINE' | 'SINAL_PERDIDO' | 'DESCONECTADO';
+  id: string;
+  name: string;
+  status: 'EM_ROTA' | 'VOLTANDO' | 'NO_MERCADO' | 'INDEFINIDO';
+  queuedCount?: number;
+  openTripLeftAt?: string | null;
+  connectionStatus: 'ONLINE' | 'SINAL_PERDIDO' | 'DESCONECTADO';
   currentDelivery: DashboardDelivery | null;
   currentMarket?: { id: string; name: string | null } | null;
-  lastLocation: { latitude: number; longitude: number; at: string | null; } | null;
+  lastLocation: { latitude: number; longitude: number; at: string | null } | null;
 }
 
 export interface Market {
-  id: string; name: string; address: string | null; latitude: number; longitude: number;
-  radiusMeters: number; active: boolean;
+  id: string;
+  name: string;
+  address: string | null;
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
+  active: boolean;
   _count?: { users: number; customers: number; deliveries: number };
 }
 
@@ -72,7 +152,11 @@ interface AdminCustomer {
 }
 
 interface MarketForm {
-  name: string; address: string; latitude: string; longitude: string; radiusMeters: string;
+  name: string;
+  address: string;
+  latitude: string;
+  longitude: string;
+  radiusMeters: string;
 }
 
 interface CustomerEditForm {
@@ -86,8 +170,16 @@ interface CustomerEditForm {
   marketId: string;
 }
 
-const emptyMarketForm = (): MarketForm => ({ name: '', address: '', latitude: '', longitude: '', radiusMeters: '50' });
+const emptyMarketForm = (): MarketForm => ({
+  name: '',
+  address: '',
+  latitude: '',
+  longitude: '',
+  radiusMeters: '50',
+});
+
 const emptyUserForm = () => ({ name: '', email: '', password: '', role: 'MOTORISTA', marketId: '' });
+
 const emptyCustomerEditForm = (): CustomerEditForm => ({
   name: '',
   phone: '',
@@ -102,11 +194,42 @@ const emptyCustomerEditForm = (): CustomerEditForm => ({
 const MARKET_KEY = '@PrecoBom:adminMarket';
 
 interface DashboardData {
-  metrics: { totalToday: number; completed: number; pending: number; canceled?: number; avgIdleTime: number; avgRouteTime: number; };
+  metrics: {
+    totalToday: number;
+    completed: number;
+    pending: number;
+    canceled?: number;
+    storeCount?: number;
+    deliveryCount?: number;
+    avgIdleTime: number;
+    avgRouteTime: number;
+  };
   drivers: Array<DashboardDriver>;
   history: Array<DashboardDelivery>;
   trips?: Array<DashboardTrip>;
 }
+
+const getOrderOrigin = (origin?: OrderOrigin): OrderOrigin =>
+  origin === 'DELIVERY' ? 'DELIVERY' : 'STORE';
+
+const getProcessSummary = (attempts?: DashboardDeliveryAttempt[]) => {
+  const list = attempts ?? [];
+  const postpones = list.filter((a) => a.action === 'POSTPONED');
+  const reassignments = list.filter((a) => a.action === 'REASSIGNED');
+  return {
+    postponeCount: postpones.length,
+    wasReassigned: reassignments.length > 0,
+    lastReassignmentReason: reassignments[reassignments.length - 1]?.reason ?? null,
+    lastPostponeReason: postpones[postpones.length - 1]?.reason ?? null,
+  };
+};
+
+const getErrorMessage = (error: unknown, fallback: string) => {
+  if (axios.isAxiosError<{ error?: string }>(error)) {
+    return error.response?.data?.error || fallback;
+  }
+  return fallback;
+};
 
 const isSameDay = (isoString: string, nowMs: number) =>
   new Date(isoString).toDateString() === new Date(nowMs).toDateString();
@@ -165,7 +288,14 @@ const defaultHistoryFilters = (): HistoryFilters => {
   const end = new Date();
   const start = new Date();
   start.setDate(end.getDate() - 7);
-  return { startDate: toInputDate(start), endDate: toInputDate(end), driver: 'ALL', status: 'ALL', search: '' };
+  return {
+    startDate: toInputDate(start),
+    endDate: toInputDate(end),
+    driver: 'ALL',
+    status: 'ALL',
+    origin: 'ALL',
+    search: '',
+  };
 };
 
 const statusLabelMap: Record<string, string> = {
@@ -175,6 +305,12 @@ const statusLabelMap: Record<string, string> = {
   POSTPONED: 'Adiadas',
   DELIVERED: 'Entregues',
   CANCELED: 'Canceladas',
+};
+
+const originLabelMap: Record<'ALL' | OrderOrigin, string> = {
+  ALL: 'Todas',
+  STORE: 'Loja',
+  DELIVERY: 'Delivery',
 };
 
 const roleToFormValue = (role: string) => {
@@ -189,6 +325,22 @@ const normalizeUserRole = (role: string) => {
   return 'ADMIN';
 };
 
+function OriginBadge({ origin }: { origin?: OrderOrigin }) {
+  const resolved = getOrderOrigin(origin);
+  if (resolved === 'DELIVERY') {
+    return (
+      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
+        <Truck size={10} /> Delivery
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200">
+      <Store size={10} /> Loja
+    </span>
+  );
+}
+
 interface AdminLocationState {
   openHistory?: boolean;
   filters?: HistoryFilters;
@@ -198,15 +350,16 @@ interface AdminLocationState {
 export function Admin() {
   const navigate = useNavigate();
   const location = useLocation();
-  const restoredState = useRef(location.state as AdminLocationState | null);
+  const initialLocationState = location.state as AdminLocationState | null;
+  const restoredState = useRef(initialLocationState);
 
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedDeliveryId, setSelectedDeliveryId] = useState<string | null>(null);
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => Date.now());
 
   const [showUserModal, setShowUserModal] = useState(false);
-  const [showHistoryModal, setShowHistoryModal] = useState(Boolean(restoredState.current?.openHistory));
+  const [showHistoryModal, setShowHistoryModal] = useState(() => Boolean(initialLocationState?.openHistory));
   const [showCustomerModal, setShowCustomerModal] = useState(false);
 
   const [usersList, setUsersList] = useState<AdminUser[]>([]);
@@ -224,6 +377,9 @@ export function Admin() {
 
   const [markets, setMarkets] = useState<Market[]>([]);
   const [selectedMarket, setSelectedMarket] = useState<string>(() => localStorage.getItem(MARKET_KEY) || 'ALL');
+  const [selectedOrigin, setSelectedOrigin] = useState<'ALL' | OrderOrigin>(
+    () => initialLocationState?.dashboardFilters?.origin ?? 'ALL',
+  );
   const [showMarketModal, setShowMarketModal] = useState(false);
   const [marketForm, setMarketForm] = useState<MarketForm>(emptyMarketForm());
   const [editingMarketId, setEditingMarketId] = useState<string | null>(null);
@@ -232,54 +388,76 @@ export function Admin() {
   const [loadingUser, setLoadingUser] = useState(false);
 
   const [historyData, setHistoryData] = useState<DashboardDelivery[]>([]);
-  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [loadingHistory, setLoadingHistory] = useState(() => Boolean(initialLocationState?.openHistory));
   const [historyTouched, setHistoryTouched] = useState(false);
-  const [filters, setFilters] = useState<HistoryFilters>(
-    () => restoredState.current?.filters ?? restoredState.current?.dashboardFilters ?? defaultHistoryFilters()
-  );
-  const [dashboardFilters, setDashboardFilters] = useState<HistoryFilters | null>(
-    () => restoredState.current?.dashboardFilters ?? null
-  );
+  const [filters, setFilters] = useState<HistoryFilters>(() => {
+    const incoming = initialLocationState?.filters ?? initialLocationState?.dashboardFilters;
+    return incoming ? { ...defaultHistoryFilters(), ...incoming } : defaultHistoryFilters();
+  });
+  const [dashboardFilters, setDashboardFilters] = useState<HistoryFilters | null>(() => {
+    const incoming = initialLocationState?.dashboardFilters;
+    return incoming ? { ...defaultHistoryFilters(), ...incoming } : null;
+  });
   const [unassigned, setUnassigned] = useState<DashboardDelivery[]>([]);
   const [tripDriver, setTripDriver] = useState('ALL');
 
   const API_URL = import.meta.env.VITE_API_URL;
-
-  const fetchDashboard = useCallback(async () => {
-    try {
-      const params: Record<string, string> = { marketId: selectedMarket };
-      if (dashboardFilters) {
-        if (dashboardFilters.startDate) params.startDate = dashboardFilters.startDate;
-        if (dashboardFilters.endDate) params.endDate = dashboardFilters.endDate;
-        if (dashboardFilters.driver && dashboardFilters.driver !== 'ALL') {
-          params.driverId = dashboardFilters.driver;
-        }
-        if (dashboardFilters.status && dashboardFilters.status !== 'ALL') {
-          params.status = dashboardFilters.status;
-        }
-        if (dashboardFilters.search.trim()) {
-          params.search = dashboardFilters.search.trim();
-        }
-      }
-      const response = await axios.get(`${API_URL}/admin/dashboard`, { params });
-      setData(response.data);
-    } catch {} finally {
-      setLoading(false);
-    }
-  }, [API_URL, selectedMarket, dashboardFilters]);
+  const effectiveOrigin: 'ALL' | OrderOrigin = dashboardFilters ? dashboardFilters.origin : selectedOrigin;
 
   useEffect(() => {
-    fetchDashboard();
-    const interval = setInterval(fetchDashboard, 5000);
+    let active = true;
+
+    const loadDashboard = async () => {
+      try {
+        const params: Record<string, string> = { marketId: selectedMarket };
+        if (effectiveOrigin !== 'ALL') {
+          params.origin = effectiveOrigin;
+        }
+        if (dashboardFilters) {
+          if (dashboardFilters.startDate) params.startDate = dashboardFilters.startDate;
+          if (dashboardFilters.endDate) params.endDate = dashboardFilters.endDate;
+          if (dashboardFilters.driver && dashboardFilters.driver !== 'ALL') {
+            params.driverId = dashboardFilters.driver;
+          }
+          if (dashboardFilters.status && dashboardFilters.status !== 'ALL') {
+            params.status = dashboardFilters.status;
+          }
+          if (dashboardFilters.search.trim()) {
+            params.search = dashboardFilters.search.trim();
+          }
+        }
+        const response = await axios.get(`${API_URL}/admin/dashboard`, { params });
+        if (active) setData(response.data);
+      } catch (error) {
+        console.error('Erro ao carregar dashboard:', error);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    void loadDashboard();
+    const interval = setInterval(() => {
+      void loadDashboard();
+    }, 5000);
     const clock = setInterval(() => setNow(Date.now()), 15000);
 
-    return () => { clearInterval(interval); clearInterval(clock); };
-  }, [fetchDashboard]);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      clearInterval(clock);
+    };
+  }, [API_URL, selectedMarket, dashboardFilters, effectiveOrigin]);
 
   useEffect(() => {
-    async function fetchUnassigned() {
+    let active = true;
+
+    const loadUnassigned = async () => {
       try {
-        const response = await axios.get(`${API_URL}/deliveries`, { params: { marketId: selectedMarket } });
+        const params: Record<string, string> = { marketId: selectedMarket };
+        if (effectiveOrigin !== 'ALL') {
+          params.origin = effectiveOrigin;
+        }
+        const response = await axios.get(`${API_URL}/deliveries`, { params });
         const list: DashboardDelivery[] = Array.isArray(response.data) ? response.data : [];
 
         const startMs = dashboardFilters?.startDate
@@ -290,10 +468,14 @@ export function Admin() {
           : null;
         const filterSearch = dashboardFilters?.search.trim().toLowerCase() ?? '';
 
+        if (!active) return;
         setUnassigned(
           list
             .filter((d) => {
               if (d.driver) return false;
+              if (effectiveOrigin !== 'ALL' && getOrderOrigin(d.origin) !== effectiveOrigin) {
+                return false;
+              }
               if (!dashboardFilters) {
                 return d.status !== 'DELIVERED' && d.status !== 'CANCELED';
               }
@@ -315,32 +497,67 @@ export function Admin() {
               }
               return true;
             })
-            .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+            .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()),
         );
-      } catch {}
-    }
-    fetchUnassigned();
-    const interval = setInterval(fetchUnassigned, 5000);
-    return () => clearInterval(interval);
-  }, [API_URL, selectedMarket, dashboardFilters]);
+      } catch (error) {
+        console.error('Erro ao buscar entregas sem motorista:', error);
+      }
+    };
+
+    void loadUnassigned();
+    const interval = setInterval(() => {
+      void loadUnassigned();
+    }, 5000);
+
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [API_URL, selectedMarket, dashboardFilters, effectiveOrigin]);
 
   const fetchMarkets = useCallback(async () => {
     try {
       const response = await axios.get(`${API_URL}/markets`);
-      setMarkets(Array.isArray(response.data) ? response.data : []);
+      const list: Market[] = Array.isArray(response.data) ? response.data : [];
+      setMarkets(list);
+      setSelectedMarket((current) => {
+        if (list.length > 0 && current !== 'ALL' && !list.some((m) => m.id === current)) {
+          localStorage.setItem(MARKET_KEY, 'ALL');
+          return 'ALL';
+        }
+        return current;
+      });
     } catch (error) {
       console.error('Erro ao buscar mercados:', error);
     }
   }, [API_URL]);
 
-  useEffect(() => { fetchMarkets(); }, [fetchMarkets]);
-
   useEffect(() => {
-    if (markets.length > 0 && selectedMarket !== 'ALL' && !markets.some(m => m.id === selectedMarket)) {
-      setSelectedMarket('ALL');
-      localStorage.setItem(MARKET_KEY, 'ALL');
-    }
-  }, [markets, selectedMarket]);
+    let active = true;
+
+    const loadInitialMarkets = async () => {
+      try {
+        const response = await axios.get(`${API_URL}/markets`);
+        if (!active) return;
+        const list: Market[] = Array.isArray(response.data) ? response.data : [];
+        setMarkets(list);
+        setSelectedMarket((current) => {
+          if (list.length > 0 && current !== 'ALL' && !list.some((m) => m.id === current)) {
+            localStorage.setItem(MARKET_KEY, 'ALL');
+            return 'ALL';
+          }
+          return current;
+        });
+      } catch (error) {
+        console.error('Erro ao buscar mercados:', error);
+      }
+    };
+
+    void loadInitialMarkets();
+    return () => {
+      active = false;
+    };
+  }, [API_URL]);
 
   const handleSelectMarket = (value: string) => {
     setSelectedMarket(value);
@@ -348,20 +565,32 @@ export function Admin() {
     setSelectedDeliveryId(null);
   };
 
+  const handleSelectOrigin = (value: 'ALL' | OrderOrigin) => {
+    setSelectedOrigin(value);
+    if (dashboardFilters) {
+      setDashboardFilters((prev) => (prev ? { ...prev, origin: value } : null));
+    }
+    setFilters((prev) => ({ ...prev, origin: value }));
+    setSelectedDeliveryId(null);
+  };
+
   const showMarketTags = markets.length > 1 && selectedMarket === 'ALL';
-  const activeMarkets = markets.filter(m => m.active);
+  const activeMarkets = markets.filter((m) => m.active);
 
   const openMarketModal = () => {
     setEditingMarketId(null);
     setMarketForm(emptyMarketForm());
     setShowMarketModal(true);
-    fetchMarkets();
+    void fetchMarkets();
   };
 
   const startEditMarket = (m: Market) => {
     setEditingMarketId(m.id);
     setMarketForm({
-      name: m.name, address: m.address ?? '', latitude: String(m.latitude), longitude: String(m.longitude),
+      name: m.name,
+      address: m.address ?? '',
+      latitude: String(m.latitude),
+      longitude: String(m.longitude),
       radiusMeters: String(m.radiusMeters),
     });
   };
@@ -372,19 +601,29 @@ export function Admin() {
   };
 
   const useMyLocation = () => {
-    if (!navigator.geolocation) { alert('Este navegador não consegue obter a localização.'); return; }
+    if (!navigator.geolocation) {
+      alert('Este navegador não consegue obter a localização.');
+      return;
+    }
     setLocating(true);
     navigator.geolocation.getCurrentPosition(
-      pos => {
-        setMarketForm(f => ({ ...f, latitude: pos.coords.latitude.toFixed(6), longitude: pos.coords.longitude.toFixed(6) }));
+      (pos) => {
+        setMarketForm((f) => ({
+          ...f,
+          latitude: pos.coords.latitude.toFixed(6),
+          longitude: pos.coords.longitude.toFixed(6),
+        }));
         setLocating(false);
       },
-      () => { alert('Não foi possível pegar a localização. Digite a latitude e a longitude.'); setLocating(false); },
-      { enableHighAccuracy: true, timeout: 15000 }
+      () => {
+        alert('Não foi possível pegar a localização. Digite a latitude e a longitude.');
+        setLocating(false);
+      },
+      { enableHighAccuracy: true, timeout: 15000 },
     );
   };
 
-  const handleSaveMarket = async (e: React.FormEvent) => {
+  const handleSaveMarket = async (e: FormEvent) => {
     e.preventDefault();
     setLoadingMarket(true);
     const num = (v: string) => Number(v.trim().replace(',', '.'));
@@ -399,21 +638,26 @@ export function Admin() {
       if (editingMarketId) await axios.put(`${API_URL}/markets/${editingMarketId}`, payload);
       else await axios.post(`${API_URL}/markets`, payload);
       cancelEditMarket();
-      fetchMarkets();
-    } catch (error: any) {
-      alert(error.response?.data?.error || 'Erro ao salvar o mercado.');
+      await fetchMarkets();
+    } catch (error) {
+      alert(getErrorMessage(error, 'Erro ao salvar o mercado.'));
     } finally {
       setLoadingMarket(false);
     }
   };
 
   const handleToggleMarket = async (m: Market) => {
-    if (m.active && !window.confirm(`Desativar "${m.name}"? Os caixas deste mercado não conseguirão mais entrar.`)) return;
+    if (
+      m.active &&
+      !window.confirm(`Desativar "${m.name}"? Os caixas deste mercado não conseguirão mais entrar.`)
+    ) {
+      return;
+    }
     try {
       await axios.put(`${API_URL}/markets/${m.id}`, { active: !m.active });
-      fetchMarkets();
-    } catch (error: any) {
-      alert(error.response?.data?.error || 'Erro ao atualizar o mercado.');
+      await fetchMarkets();
+    } catch (error) {
+      alert(getErrorMessage(error, 'Erro ao atualizar o mercado.'));
     }
   };
 
@@ -421,9 +665,9 @@ export function Admin() {
     if (!window.confirm(`Excluir o mercado "${m.name}"? Esta ação não pode ser desfeita.`)) return;
     try {
       await axios.delete(`${API_URL}/markets/${m.id}`);
-      fetchMarkets();
-    } catch (error: any) {
-      alert(error.response?.data?.error || 'Erro ao excluir o mercado.');
+      await fetchMarkets();
+    } catch (error) {
+      alert(getErrorMessage(error, 'Erro ao excluir o mercado.'));
     }
   };
 
@@ -441,7 +685,7 @@ export function Admin() {
     setNewUser(emptyUserForm());
     setUserFilters({ search: '', role: 'ALL', marketId: selectedMarket });
     setShowUserModal(true);
-    fetchUsers();
+    void fetchUsers();
   };
 
   const startEditUser = (u: AdminUser) => {
@@ -460,7 +704,7 @@ export function Admin() {
     setNewUser(emptyUserForm());
   };
 
-  const handleSaveUser = async (e: React.FormEvent) => {
+  const handleSaveUser = async (e: FormEvent) => {
     e.preventDefault();
     if (newUser.role === 'CAIXA' && !newUser.marketId) {
       alert('Escolha o mercado do caixa.');
@@ -480,7 +724,7 @@ export function Admin() {
         }
         await axios.put(`${API_URL}/users/${editingUserId}`, payload);
         cancelEditUser();
-        fetchUsers();
+        await fetchUsers();
         alert('Usuário atualizado com sucesso!');
       } else {
         await axios.post(`${API_URL}/users`, {
@@ -490,11 +734,16 @@ export function Admin() {
           marketId: newUser.role === 'CAIXA' ? newUser.marketId : undefined,
         });
         setNewUser(emptyUserForm());
-        fetchUsers();
+        await fetchUsers();
         alert('Usuário cadastrado com sucesso!');
       }
-    } catch (error: any) {
-      alert(error.response?.data?.error || (editingUserId ? 'Erro ao atualizar usuário.' : 'Erro ao cadastrar usuário.'));
+    } catch (error) {
+      alert(
+        getErrorMessage(
+          error,
+          editingUserId ? 'Erro ao atualizar usuário.' : 'Erro ao cadastrar usuário.',
+        ),
+      );
     } finally {
       setLoadingUser(false);
     }
@@ -502,20 +751,22 @@ export function Admin() {
 
   const handleChangeRole = (role: string) => {
     const defaultMarket =
-      selectedMarket !== 'ALL' && activeMarkets.some(m => m.id === selectedMarket)
+      selectedMarket !== 'ALL' && activeMarkets.some((m) => m.id === selectedMarket)
         ? selectedMarket
         : activeMarkets[0]?.id ?? '';
-    setNewUser(u => ({ ...u, role, marketId: role === 'CAIXA' ? (u.marketId || defaultMarket) : '' }));
+    setNewUser((u) => ({ ...u, role, marketId: role === 'CAIXA' ? u.marketId || defaultMarket : '' }));
   };
 
   const handleDeleteUser = async (id: string) => {
-    if (!window.confirm('Tem certeza que deseja excluir este usuário? Esta ação não pode ser desfeita.')) return;
+    if (!window.confirm('Tem certeza que deseja excluir este usuário? Esta ação não pode ser desfeita.')) {
+      return;
+    }
     try {
       await axios.delete(`${API_URL}/users/${id}`);
       if (editingUserId === id) cancelEditUser();
-      fetchUsers();
-    } catch (error: any) {
-      alert(error.response?.data?.error || 'Erro ao excluir usuário.');
+      await fetchUsers();
+    } catch (error) {
+      alert(getErrorMessage(error, 'Erro ao excluir usuário.'));
     }
   };
 
@@ -536,7 +787,7 @@ export function Admin() {
     setCustomerEditForm(emptyCustomerEditForm());
     setCustomerFilters({ search: '', marketId: selectedMarket, type: 'ALL' });
     setShowCustomerModal(true);
-    fetchCustomers();
+    void fetchCustomers();
   };
 
   const startEditCustomer = (c: AdminCustomer) => {
@@ -559,7 +810,7 @@ export function Admin() {
     setCustomerEditForm(emptyCustomerEditForm());
   };
 
-  const handleSaveCustomer = async (e: React.FormEvent) => {
+  const handleSaveCustomer = async (e: FormEvent) => {
     e.preventDefault();
     if (!editingCustomer) return;
 
@@ -595,11 +846,11 @@ export function Admin() {
       });
       setEditingCustomer(null);
       setCustomerEditForm(emptyCustomerEditForm());
-      fetchCustomers();
-      fetchMarkets();
+      await fetchCustomers();
+      await fetchMarkets();
       alert('Cliente atualizado com sucesso!');
-    } catch (error: any) {
-      alert(error.response?.data?.error || 'Erro ao atualizar cliente.');
+    } catch (error) {
+      alert(getErrorMessage(error, 'Erro ao atualizar cliente.'));
     } finally {
       setSavingCustomer(false);
     }
@@ -614,30 +865,44 @@ export function Admin() {
         setEditingCustomer(null);
         setCustomerEditForm(emptyCustomerEditForm());
       }
-      fetchCustomers();
-      fetchMarkets();
-    } catch (error: any) {
-      alert(error.response?.data?.error || 'Não foi possível excluir este cliente. Verifique se ele possui entregas vinculadas.');
+      await fetchCustomers();
+      await fetchMarkets();
+    } catch (error) {
+      alert(
+        getErrorMessage(
+          error,
+          'Não foi possível excluir este cliente. Verifique se ele possui entregas vinculadas.',
+        ),
+      );
     } finally {
       setDeletingCustomerId(null);
     }
   };
 
-  const loadHistory = useCallback(async (source: HistoryFilters) => {
-    setLoadingHistory(true);
-    try {
-      const response = await axios.get(`${API_URL}/admin/history`, {
-        params: { startDate: source.startDate, endDate: source.endDate, status: 'ALL', marketId: selectedMarket }
-      });
-      setHistoryData(response.data);
-    } catch {
-      alert('Erro ao buscar histórico.');
-    } finally {
-      setLoadingHistory(false);
-    }
-  }, [API_URL, selectedMarket]);
+  const loadHistory = useCallback(
+    async (source: HistoryFilters) => {
+      setLoadingHistory(true);
+      try {
+        const response = await axios.get(`${API_URL}/admin/history`, {
+          params: {
+            startDate: source.startDate,
+            endDate: source.endDate,
+            status: 'ALL',
+            marketId: selectedMarket,
+          },
+        });
+        setHistoryData(response.data);
+      } catch (error) {
+        console.error('Erro ao buscar histórico:', error);
+        alert('Erro ao buscar histórico.');
+      } finally {
+        setLoadingHistory(false);
+      }
+    },
+    [API_URL, selectedMarket],
+  );
 
-  const fetchHistory = (e?: React.FormEvent) => {
+  const fetchHistory = (e?: FormEvent) => {
     if (e) {
       e.preventDefault();
       setHistoryTouched(true);
@@ -648,11 +913,12 @@ export function Admin() {
   const openHistoryModal = () => {
     setHistoryTouched(false);
     setShowHistoryModal(true);
-    loadHistory(filters);
+    void loadHistory(filters);
   };
 
   const applyFiltersToDashboard = (nextFilters: HistoryFilters) => {
     setDashboardFilters({ ...nextFilters });
+    setSelectedOrigin(nextFilters.origin);
     if (nextFilters.driver && nextFilters.driver !== 'ALL' && nextFilters.driver !== 'NONE') {
       setTripDriver(nextFilters.driver);
     } else {
@@ -672,6 +938,8 @@ export function Admin() {
 
   const clearDashboardFilters = () => {
     setDashboardFilters(null);
+    setSelectedOrigin('ALL');
+    setFilters((prev) => ({ ...prev, origin: 'ALL' }));
     setTripDriver('ALL');
     setSelectedDeliveryId(null);
   };
@@ -680,15 +948,43 @@ export function Admin() {
     const restored = restoredState.current;
     if (!restored?.openHistory && restored?.dashboardFilters === undefined) return;
     restoredState.current = null;
-    if (restored.openHistory) {
-      loadHistory(restored.filters ?? defaultHistoryFilters());
-    }
     navigate(location.pathname, { replace: true, state: null });
-  }, [loadHistory, navigate, location.pathname]);
+
+    if (!restored.openHistory) return;
+
+    let active = true;
+    const source = restored.filters
+      ? { ...defaultHistoryFilters(), ...restored.filters }
+      : defaultHistoryFilters();
+
+    const loadRestoredHistory = async () => {
+      try {
+        const response = await axios.get(`${API_URL}/admin/history`, {
+          params: {
+            startDate: source.startDate,
+            endDate: source.endDate,
+            status: 'ALL',
+            marketId: selectedMarket,
+          },
+        });
+        if (active) setHistoryData(response.data);
+      } catch (error) {
+        console.error('Erro ao buscar histórico:', error);
+        if (active) alert('Erro ao buscar histórico.');
+      } finally {
+        if (active) setLoadingHistory(false);
+      }
+    };
+
+    void loadRestoredHistory();
+    return () => {
+      active = false;
+    };
+  }, [API_URL, selectedMarket, navigate, location.pathname]);
 
   const updateFilter = <K extends keyof HistoryFilters>(key: K, value: HistoryFilters[K]) => {
     setHistoryTouched(true);
-    setFilters(prev => ({ ...prev, [key]: value }));
+    setFilters((prev) => ({ ...prev, [key]: value }));
   };
 
   const goToDetails = (deliveryId: string, fromHistory = false) =>
@@ -698,7 +994,7 @@ export function Admin() {
         ? { state: { from: 'history', filters, dashboardFilters } }
         : dashboardFilters
           ? { state: { from: 'dashboard', dashboardFilters } }
-          : undefined
+          : undefined,
     );
 
   const getTripsByDriver = (): Record<string, TripView[]> => {
@@ -708,7 +1004,7 @@ export function Admin() {
     const sortKey = (d: DashboardDelivery) => ms(d.startedAt) ?? ms(d.createdAt) ?? 0;
 
     const byDriver: Record<string, { name: string; deliveries: DashboardDelivery[] }> = {};
-    data.history.forEach(d => {
+    data.history.forEach((d) => {
       if (!d.driver) return;
       if (d.status === 'CANCELED' && dashboardFilters?.status !== 'CANCELED') return;
       if (tripDriver !== 'ALL' && d.driver.id !== tripDriver) return;
@@ -721,52 +1017,82 @@ export function Admin() {
     Object.entries(byDriver).forEach(([driverId, { name, deliveries }]) => {
       const views: Omit<TripView, 'numero'>[] = [];
 
-      allTrips.filter(t => t.driverId === driverId).forEach(t => {
-        const entregas = deliveries.filter(d => d.tripId === t.id).sort((a, b) => sortKey(a) - sortKey(b));
-        if (entregas.length === 0) return;
-        const left = new Date(t.leftAt).getTime();
-        const back = ms(t.returnedAt);
-        views.push({
-          id: t.id, dataReferencia: t.leftAt, primeiraSaida: t.leftAt, retornoBase: t.returnedAt,
-          aindaFora: back === null, qtdEntregas: entregas.length, estimado: t.estimated, aguardandoSaida: false,
-          tempoForaMercado: Math.max(0, Math.round(((back ?? now) - left) / 60000)), entregas,
+      allTrips
+        .filter((t) => t.driverId === driverId)
+        .forEach((t) => {
+          const entregas = deliveries
+            .filter((d) => d.tripId === t.id)
+            .sort((a, b) => sortKey(a) - sortKey(b));
+          if (entregas.length === 0) return;
+          const left = new Date(t.leftAt).getTime();
+          const back = ms(t.returnedAt);
+          views.push({
+            id: t.id,
+            dataReferencia: t.leftAt,
+            primeiraSaida: t.leftAt,
+            retornoBase: t.returnedAt,
+            aindaFora: back === null,
+            qtdEntregas: entregas.length,
+            estimado: t.estimated,
+            aguardandoSaida: false,
+            tempoForaMercado: Math.max(0, Math.round(((back ?? now) - left) / 60000)),
+            entregas,
+          });
         });
-      });
 
-      const orphans = deliveries.filter(d => !d.tripId);
+      const orphans = deliveries.filter((d) => !d.tripId);
 
-      const legacy = orphans.filter(d => d.startedAt).sort((a, b) => sortKey(a) - sortKey(b));
+      const legacy = orphans.filter((d) => d.startedAt).sort((a, b) => sortKey(a) - sortKey(b));
       let group: DashboardDelivery[] = [];
       const flush = () => {
         if (group.length === 0) return;
         const first = ms(group[0].startedAt)!;
-        const unfinished = group.some(d => !d.finishedAt);
-        const lastEnd = Math.max(...group.map(d => ms(d.finishedAt) ?? 0));
+        const unfinished = group.some((d) => !d.finishedAt);
+        const lastEnd = Math.max(...group.map((d) => ms(d.finishedAt) ?? 0));
         views.push({
-          id: `legacy-${group[0].id}`, dataReferencia: group[0].startedAt!, primeiraSaida: group[0].startedAt,
-          retornoBase: null, aindaFora: unfinished, qtdEntregas: group.length, estimado: true, aguardandoSaida: false,
-          tempoForaMercado: Math.max(0, Math.round(((unfinished ? now : lastEnd) - first) / 60000)), entregas: group,
+          id: `legacy-${group[0].id}`,
+          dataReferencia: group[0].startedAt!,
+          primeiraSaida: group[0].startedAt,
+          retornoBase: null,
+          aindaFora: unfinished,
+          qtdEntregas: group.length,
+          estimado: true,
+          aguardandoSaida: false,
+          tempoForaMercado: Math.max(0, Math.round(((unfinished ? now : lastEnd) - first) / 60000)),
+          entregas: group,
         });
         group = [];
       };
-      legacy.forEach(d => {
+      legacy.forEach((d) => {
         if (group.length > 0) {
-          const prevEnd = group.some(x => !x.finishedAt) ? now : Math.max(...group.map(x => ms(x.finishedAt) ?? 0));
+          const prevEnd = group.some((x) => !x.finishedAt)
+            ? now
+            : Math.max(...group.map((x) => ms(x.finishedAt) ?? 0));
           if ((ms(d.startedAt)! - prevEnd) / 60000 > 90) flush();
         }
         group.push(d);
       });
       flush();
 
-      views.sort((a, b) => new Date(a.dataReferencia).getTime() - new Date(b.dataReferencia).getTime());
+      views.sort(
+        (a, b) => new Date(a.dataReferencia).getTime() - new Date(b.dataReferencia).getTime(),
+      );
       const numbered: TripView[] = views.map((v, index) => ({ ...v, numero: index + 1 }));
 
-      const waiting = orphans.filter(d => !d.startedAt).sort((a, b) => sortKey(a) - sortKey(b));
+      const waiting = orphans.filter((d) => !d.startedAt).sort((a, b) => sortKey(a) - sortKey(b));
       if (waiting.length > 0) {
         numbered.push({
-          id: `waiting-${driverId}`, numero: 0, dataReferencia: waiting[0].createdAt, primeiraSaida: null,
-          retornoBase: null, aindaFora: false, qtdEntregas: waiting.length, tempoForaMercado: 0,
-          estimado: false, aguardandoSaida: true, entregas: waiting,
+          id: `waiting-${driverId}`,
+          numero: 0,
+          dataReferencia: waiting[0].createdAt,
+          primeiraSaida: null,
+          retornoBase: null,
+          aindaFora: false,
+          qtdEntregas: waiting.length,
+          tempoForaMercado: 0,
+          estimado: false,
+          aguardandoSaida: true,
+          entregas: waiting,
         });
       }
 
@@ -787,13 +1113,26 @@ export function Admin() {
   const viagensAgrupadas = getTripsByDriver();
 
   const todasViagens = Object.values(viagensAgrupadas).flat();
-  const viagensComTempo = todasViagens.filter(v => !v.aguardandoSaida && !v.aindaFora && v.tempoForaMercado > 0);
-  const mediaTempoFora = viagensComTempo.length > 0
-    ? Math.round(viagensComTempo.reduce((acc, v) => acc + v.tempoForaMercado, 0) / viagensComTempo.length)
-    : 0;
+  const viagensComTempo = todasViagens.filter(
+    (v) => !v.aguardandoSaida && !v.aindaFora && v.tempoForaMercado > 0,
+  );
+  const mediaTempoFora =
+    viagensComTempo.length > 0
+      ? Math.round(
+          viagensComTempo.reduce((acc, v) => acc + v.tempoForaMercado, 0) / viagensComTempo.length,
+        )
+      : 0;
+
+  const activeDashboardDeliveries = data.history.filter((d) => d.status !== 'CANCELED');
+  const metricStoreCount =
+    data.metrics.storeCount ??
+    activeDashboardDeliveries.filter((d) => getOrderOrigin(d.origin) === 'STORE').length;
+  const metricDeliveryCount =
+    data.metrics.deliveryCount ??
+    activeDashboardDeliveries.filter((d) => getOrderOrigin(d.origin) === 'DELIVERY').length;
 
   const searchTerm = filters.search.toLowerCase();
-  const filteredHistory = historyData.filter(h => {
+  const filteredHistory = historyData.filter((h) => {
     const matchesSearch =
       h.customer.name.toLowerCase().includes(searchTerm) ||
       (h.driver?.name.toLowerCase().includes(searchTerm) ?? false) ||
@@ -803,11 +1142,12 @@ export function Admin() {
       filters.driver === 'ALL' ||
       (filters.driver === 'NONE' ? !h.driver : h.driver?.id === filters.driver);
     const matchesStatus = filters.status === 'ALL' || h.status === filters.status;
-    return matchesSearch && matchesDriver && matchesStatus;
+    const matchesOrigin = filters.origin === 'ALL' || getOrderOrigin(h.origin) === filters.origin;
+    return matchesSearch && matchesDriver && matchesStatus && matchesOrigin;
   });
 
   const userSearchTerm = userFilters.search.trim().toLowerCase();
-  const filteredUsers = usersList.filter(u => {
+  const filteredUsers = usersList.filter((u) => {
     const userRole = normalizeUserRole(u.role);
     const userMarketId = u.marketId ?? u.market?.id ?? null;
 
@@ -827,7 +1167,7 @@ export function Admin() {
   });
 
   const customerSearchTerm = customerFilters.search.trim().toLowerCase();
-  const filteredCustomers = customersList.filter(c => {
+  const filteredCustomers = customersList.filter((c) => {
     const customerMarketId = c.marketId ?? c.market?.id ?? null;
 
     const matchesSearch =
@@ -840,7 +1180,9 @@ export function Admin() {
 
     const matchesMarket =
       customerFilters.marketId === 'ALL' ||
-      (customerFilters.marketId === 'NONE' ? !customerMarketId : customerMarketId === customerFilters.marketId);
+      (customerFilters.marketId === 'NONE'
+        ? !customerMarketId
+        : customerMarketId === customerFilters.marketId);
 
     const matchesType =
       customerFilters.type === 'ALL' ||
@@ -850,19 +1192,25 @@ export function Admin() {
   });
 
   const historyDriverNames: Record<string, string> = {};
-  historyData.forEach(h => {
+  historyData.forEach((h) => {
     if (h.driver) historyDriverNames[h.driver.id] = h.driver.name;
   });
-  const historyDrivers = Object.entries(historyDriverNames).sort((a, b) => a[1].localeCompare(b[1]));
+  const historyDrivers = Object.entries(historyDriverNames).sort((a, b) =>
+    a[1].localeCompare(b[1]),
+  );
 
-  const totalPaid = filteredHistory.filter(h => h.isPaid).reduce((sum, h) => sum + (h.amount ?? 0), 0);
-  const totalToCollect = filteredHistory.filter(h => !h.isPaid).reduce((sum, h) => sum + (h.amount ?? 0), 0);
+  const totalPaid = filteredHistory
+    .filter((h) => h.isPaid)
+    .reduce((sum, h) => sum + (h.amount ?? 0), 0);
+  const totalToCollect = filteredHistory
+    .filter((h) => !h.isPaid)
+    .reduce((sum, h) => sum + (h.amount ?? 0), 0);
 
   const activeDriverFilterName =
     dashboardFilters && dashboardFilters.driver !== 'ALL'
       ? dashboardFilters.driver === 'NONE'
         ? 'Sem motorista'
-        : data.drivers.find(d => d.id === dashboardFilters.driver)?.name ??
+        : data.drivers.find((d) => d.id === dashboardFilters.driver)?.name ??
           historyDriverNames[dashboardFilters.driver] ??
           'Motorista selecionado'
       : null;
@@ -881,14 +1229,30 @@ export function Admin() {
             <Store size={14} className="text-[#1A4B9F]" />
             <select
               value={selectedMarket}
-              onChange={e => handleSelectMarket(e.target.value)}
+              onChange={(e) => handleSelectMarket(e.target.value)}
               className="text-xs font-semibold text-gray-700 bg-transparent outline-none py-1 pr-2 max-w-[180px]"
               title="Filtrar por mercado"
             >
               <option value="ALL">Todos os mercados</option>
-              {markets.map(m => (
-                <option key={m.id} value={m.id}>{m.name}{m.active ? '' : ' (desativado)'}</option>
+              {markets.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                  {m.active ? '' : ' (desativado)'}
+                </option>
               ))}
+            </select>
+          </div>
+          <div className="flex items-center gap-1.5 bg-white border border-gray-200 rounded-full pl-3 pr-1 py-0.5 shadow-sm">
+            <Truck size={14} className="text-purple-600" />
+            <select
+              value={effectiveOrigin}
+              onChange={(e) => handleSelectOrigin(e.target.value as 'ALL' | OrderOrigin)}
+              className="text-xs font-semibold text-gray-700 bg-transparent outline-none py-1 pr-2"
+              title="Filtrar por origem"
+            >
+              <option value="ALL">Loja e Delivery</option>
+              <option value="STORE">Somente Loja</option>
+              <option value="DELIVERY">Somente Delivery</option>
             </select>
           </div>
           <button
@@ -928,8 +1292,14 @@ export function Admin() {
             <Calendar size={16} className="text-[#1A4B9F] shrink-0" />
             <span className="font-bold">Filtro ativo na tela principal:</span>
             <span className="bg-white border border-blue-200 px-2.5 py-0.5 rounded-full font-semibold">
-              {formatInputDateLabel(dashboardFilters.startDate)} até {formatInputDateLabel(dashboardFilters.endDate)}
+              {formatInputDateLabel(dashboardFilters.startDate)} até{' '}
+              {formatInputDateLabel(dashboardFilters.endDate)}
             </span>
+            {dashboardFilters.origin !== 'ALL' && (
+              <span className="bg-white border border-blue-200 px-2.5 py-0.5 rounded-full font-semibold">
+                Origem: {originLabelMap[dashboardFilters.origin]}
+              </span>
+            )}
             {activeDriverFilterName && (
               <span className="bg-white border border-blue-200 px-2.5 py-0.5 rounded-full font-semibold">
                 Motorista: {activeDriverFilterName}
@@ -972,6 +1342,14 @@ export function Admin() {
           <span className="text-[10px] sm:text-xs text-gray-400 font-medium mt-1">
             {dashboardFilters ? 'Entregas no período' : 'Entregas do dia'}
           </span>
+          <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+            <span className="text-[10px] font-bold text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded">
+              Loja: {metricStoreCount}
+            </span>
+            <span className="text-[10px] font-bold text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded">
+              Delivery: {metricDeliveryCount}
+            </span>
+          </div>
         </div>
         <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex flex-col justify-center">
           <CheckCircle2 size={20} className="text-green-500 mb-2" />
@@ -981,21 +1359,27 @@ export function Admin() {
         <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex flex-col justify-center">
           <Clock size={20} className="text-orange-500 mb-2" />
           <span className="text-2xl font-bold text-gray-800">{data.metrics.pending}</span>
-          <span className="text-[10px] sm:text-xs text-gray-400 font-medium mt-1">Pendentes / em rota</span>
+          <span className="text-[10px] sm:text-xs text-gray-400 font-medium mt-1">
+            Pendentes / em rota
+          </span>
         </div>
         <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex flex-col justify-center">
           <Hourglass size={20} className="text-red-500 mb-2" />
           <span className="text-2xl font-bold text-gray-800 flex items-baseline gap-1">
             {mediaTempoFora} <span className="text-sm font-normal text-gray-500">min</span>
           </span>
-          <span className="text-[10px] sm:text-xs text-gray-400 font-medium mt-1">Tempo médio fora</span>
+          <span className="text-[10px] sm:text-xs text-gray-400 font-medium mt-1">
+            Tempo médio fora
+          </span>
         </div>
         <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex flex-col justify-center col-span-2 md:col-span-1">
           <Route size={20} className="text-purple-600 mb-2" />
           <span className="text-2xl font-bold text-gray-800 flex items-baseline gap-1">
             {data.metrics.avgRouteTime} <span className="text-sm font-normal text-gray-500">min</span>
           </span>
-          <span className="text-[10px] sm:text-xs text-gray-400 font-medium mt-1">Tempo de rota médio</span>
+          <span className="text-[10px] sm:text-xs text-gray-400 font-medium mt-1">
+            Tempo de rota médio
+          </span>
         </div>
       </div>
 
@@ -1014,36 +1398,66 @@ export function Admin() {
             {selectedDeliveryId ? 'Ver todas as localizações' : 'Todas as localizações'}
           </button>
 
-          <DeliveryMap drivers={data.drivers} deliveries={data.history} selectedDeliveryId={selectedDeliveryId} />
+          <DeliveryMap
+            drivers={data.drivers}
+            deliveries={data.history}
+            selectedDeliveryId={selectedDeliveryId}
+          />
         </div>
 
         <div className="w-full lg:w-[320px] bg-white rounded-xl shadow-sm border border-gray-100 p-5 flex flex-col min-h-[400px] z-10">
-          <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-5">Motoristas</h3>
+          <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-5">
+            Motoristas
+          </h3>
           <div className="flex-1 overflow-y-auto space-y-5">
-            {data.drivers.length === 0 && <p className="text-sm text-gray-400">Nenhum motorista cadastrado.</p>}
+            {data.drivers.length === 0 && (
+              <p className="text-sm text-gray-400">Nenhum motorista cadastrado.</p>
+            )}
 
             {data.drivers.map((driver) => (
               <div key={driver.id} className="pb-4 border-b border-gray-50 last:border-0">
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-2">
-                    <div className={`w-7 h-7 rounded-full ${getAvatarColor(driver.name)} text-white flex items-center justify-center text-xs font-bold uppercase`}>
+                    <div
+                      className={`w-7 h-7 rounded-full ${getAvatarColor(driver.name)} text-white flex items-center justify-center text-xs font-bold uppercase`}
+                    >
                       {driver.name.charAt(0)}
                     </div>
                     <span className="font-bold text-gray-800 text-sm capitalize">{driver.name}</span>
                   </div>
 
-                  {driver.connectionStatus === 'ONLINE' && <span className="text-[10px] font-bold text-green-600 bg-green-50 px-2 py-0.5 rounded-full">Online</span>}
-                  {driver.connectionStatus === 'SINAL_PERDIDO' && <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full flex items-center gap-1"><AlertTriangle size={10} /> Sinal perdido</span>}
-                  {driver.connectionStatus === 'DESCONECTADO' && <span className="text-[10px] font-bold text-gray-500 bg-gray-100 px-2 py-0.5 rounded-full flex items-center gap-1"><WifiOff size={10} /> Desconectado</span>}
+                  {driver.connectionStatus === 'ONLINE' && (
+                    <span className="text-[10px] font-bold text-green-600 bg-green-50 px-2 py-0.5 rounded-full">
+                      Online
+                    </span>
+                  )}
+                  {driver.connectionStatus === 'SINAL_PERDIDO' && (
+                    <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full flex items-center gap-1">
+                      <AlertTriangle size={10} /> Sinal perdido
+                    </span>
+                  )}
+                  {driver.connectionStatus === 'DESCONECTADO' && (
+                    <span className="text-[10px] font-bold text-gray-500 bg-gray-100 px-2 py-0.5 rounded-full flex items-center gap-1">
+                      <WifiOff size={10} /> Desconectado
+                    </span>
+                  )}
                 </div>
 
                 {driver.connectionStatus === 'DESCONECTADO' ? (
-                  <div className="text-gray-400 text-xs font-medium mb-1">Motorista desconectado</div>
+                  <div className="text-gray-400 text-xs font-medium mb-1">
+                    Motorista desconectado
+                  </div>
                 ) : driver.status === 'EM_ROTA' && driver.currentDelivery?.startedAt ? (
                   <>
                     <div className="flex items-center gap-2 flex-wrap mb-2">
                       <div className="bg-[#1A4B9F] text-white text-[10px] font-semibold px-2 py-1 rounded w-fit">
-                        Fora do mercado há {formatDuration(calcMinutesNumber(driver.openTripLeftAt ?? driver.currentDelivery.startedAt, now))}
+                        Fora do mercado há{' '}
+                        {formatDuration(
+                          calcMinutesNumber(
+                            driver.openTripLeftAt ?? driver.currentDelivery.startedAt,
+                            now,
+                          ),
+                        )}
                       </div>
                       {!isSameDay(driver.currentDelivery.createdAt, now) && (
                         <span className="font-semibold bg-amber-100 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full text-[10px]">
@@ -1053,22 +1467,39 @@ export function Admin() {
                     </div>
                     <p className="text-xs text-gray-500 leading-tight">
                       → Indo para {driver.currentDelivery?.customer?.neighborhood}
-                      {markets.length > 1 && driver.currentDelivery?.market?.name && ` (${driver.currentDelivery.market.name})`}
+                      {markets.length > 1 &&
+                        driver.currentDelivery?.market?.name &&
+                        ` (${driver.currentDelivery.market.name})`}
                       {(driver.queuedCount ?? 0) > 0 && ` · +${driver.queuedCount} aguardando`}
                     </p>
                   </>
                 ) : driver.status === 'VOLTANDO' ? (
                   <div className="text-[#1A4B9F] text-xs font-semibold mb-1">
-                    Fora do mercado há {formatDuration(calcMinutesNumber(driver.openTripLeftAt, now))} · voltando
-                    {(driver.queuedCount ?? 0) > 0 && <span className="text-gray-500 font-medium"> · {driver.queuedCount} aguardando</span>}
+                    Fora do mercado há {formatDuration(calcMinutesNumber(driver.openTripLeftAt, now))}{' '}
+                    · voltando
+                    {(driver.queuedCount ?? 0) > 0 && (
+                      <span className="text-gray-500 font-medium">
+                        {' '}
+                        · {driver.queuedCount} aguardando
+                      </span>
+                    )}
                   </div>
                 ) : driver.status === 'NO_MERCADO' ? (
                   <div className="text-[#E65100] text-xs font-semibold mb-1 flex items-center gap-1.5">
-                    <Circle size={8} fill="currentColor" /> Disponível no mercado{markets.length > 1 && driver.currentMarket?.name ? ` ${driver.currentMarket.name}` : ''}
-                    {(driver.queuedCount ?? 0) > 0 && <span className="text-gray-500 font-medium">· {driver.queuedCount} aguardando saída</span>}
+                    <Circle size={8} fill="currentColor" /> Disponível no mercado
+                    {markets.length > 1 && driver.currentMarket?.name
+                      ? ` ${driver.currentMarket.name}`
+                      : ''}
+                    {(driver.queuedCount ?? 0) > 0 && (
+                      <span className="text-gray-500 font-medium">
+                        · {driver.queuedCount} aguardando saída
+                      </span>
+                    )}
                   </div>
                 ) : (
-                  <div className="text-gray-400 text-xs font-medium mb-1">Aguardando localização</div>
+                  <div className="text-gray-400 text-xs font-medium mb-1">
+                    Aguardando localização
+                  </div>
                 )}
               </div>
             ))}
@@ -1076,45 +1507,77 @@ export function Admin() {
         </div>
       </div>
 
-      <div className={`rounded-xl shadow-sm border p-5 ${unassigned.length > 0 ? 'bg-amber-50 border-amber-200' : 'bg-white border-gray-100'}`}>
+      <div
+        className={`rounded-xl shadow-sm border p-5 ${
+          unassigned.length > 0 ? 'bg-amber-50 border-amber-200' : 'bg-white border-gray-100'
+        }`}
+      >
         <div className="flex items-center gap-2 mb-4">
-          <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider">Entregas sem motorista</h3>
-          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${unassigned.length > 0 ? 'bg-[#E65100] text-white' : 'bg-gray-100 text-gray-500'}`}>
+          <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+            Entregas sem motorista
+          </h3>
+          <span
+            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+              unassigned.length > 0 ? 'bg-[#E65100] text-white' : 'bg-gray-100 text-gray-500'
+            }`}
+          >
             {unassigned.length}
           </span>
         </div>
 
         {unassigned.length === 0 ? (
           <p className="text-sm text-gray-400">
-            {dashboardFilters ? 'Nenhuma entrega sem motorista para o filtro selecionado.' : 'Todas as entregas abertas já têm motorista.'}
+            {dashboardFilters || effectiveOrigin !== 'ALL'
+              ? 'Nenhuma entrega sem motorista para o filtro selecionado.'
+              : 'Todas as entregas abertas já têm motorista.'}
           </p>
         ) : (
           <div className="space-y-2">
-            {unassigned.map(d => (
-              <button
-                key={d.id}
-                type="button"
-                onClick={() => goToDetails(d.id)}
-                className="w-full text-left flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-white border border-amber-200 hover:border-[#E65100] transition-colors"
-              >
-                <div>
-                  <p className="font-semibold text-gray-800 capitalize text-sm flex items-center gap-2 flex-wrap">
-                    {d.customer.name}
-                    {showMarketTags && <MarketBadge name={d.market?.name} />}
-                  </p>
-                  <p className="text-xs text-gray-500">
-                    {[d.customer.neighborhood, [d.customer.street, d.customer.number].filter(Boolean).join(', ')].filter(Boolean).join(' — ')}
-                  </p>
-                  <p className="text-[11px] text-gray-500 mt-0.5">
-                    Registrada {formatTimeWithDate(d.createdAt, now)} · aguardando há {formatDuration(calcMinutesNumber(d.createdAt, now))}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <PaymentChips delivery={d} />
-                  <ChevronRight size={16} className="text-gray-400" />
-                </div>
-              </button>
-            ))}
+            {unassigned.map((d) => {
+              const summary = getProcessSummary(d.attempts);
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  onClick={() => goToDetails(d.id)}
+                  className="w-full text-left flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-white border border-amber-200 hover:border-[#E65100] transition-colors"
+                >
+                  <div>
+                    <p className="font-semibold text-gray-800 capitalize text-sm flex items-center gap-2 flex-wrap">
+                      {d.customer.name}
+                      <OriginBadge origin={d.origin} />
+                      {showMarketTags && <MarketBadge name={d.market?.name} />}
+                      {summary.postponeCount > 0 && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 border border-orange-200">
+                          <AlertTriangle size={10} /> {summary.postponeCount} tentativa(s) adiada(s)
+                        </span>
+                      )}
+                      {summary.wasReassigned && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-[#1A4B9F] border border-indigo-200">
+                          <RefreshCw size={10} /> Reatribuída
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-xs text-gray-500">
+                      {[
+                        d.customer.neighborhood,
+                        [d.customer.street, d.customer.number].filter(Boolean).join(', '),
+                      ]
+                        .filter(Boolean)
+                        .join(' — ')}
+                    </p>
+                    <p className="text-[11px] text-gray-500 mt-0.5">
+                      Registrada {formatTimeWithDate(d.createdAt, now)} · aguardando há{' '}
+                      {formatDuration(calcMinutesNumber(d.createdAt, now))}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <PaymentChips delivery={d} />
+                    <ChevronRight size={16} className="text-gray-400" />
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
@@ -1129,12 +1592,14 @@ export function Admin() {
           <div className="flex items-center gap-2 flex-wrap">
             <select
               value={tripDriver}
-              onChange={e => setTripDriver(e.target.value)}
+              onChange={(e) => setTripDriver(e.target.value)}
               className="border border-gray-300 rounded-lg px-2 py-1 text-xs bg-white outline-none focus:border-[#1A4B9F]"
             >
               <option value="ALL">Todos os motoristas</option>
-              {data.drivers.map(driver => (
-                <option key={driver.id} value={driver.id}>{driver.name}</option>
+              {data.drivers.map((driver) => (
+                <option key={driver.id} value={driver.id}>
+                  {driver.name}
+                </option>
               ))}
             </select>
             {selectedDeliveryId && (
@@ -1151,27 +1616,42 @@ export function Admin() {
 
         {Object.keys(viagensAgrupadas).length === 0 ? (
           <p className="text-sm text-gray-400 text-center py-6">
-            {dashboardFilters ? 'Nenhuma entrega encontrada para o filtro selecionado.' : 'Nenhuma entrega registrada hoje.'}
+            {dashboardFilters || effectiveOrigin !== 'ALL'
+              ? 'Nenhuma entrega encontrada para o filtro selecionado.'
+              : 'Nenhuma entrega registrada hoje.'}
           </p>
         ) : (
           <div className="space-y-6">
             {Object.entries(viagensAgrupadas).map(([driverName, viagens]) => (
               <div key={driverName} className="border border-gray-100 rounded-lg p-4 bg-gray-50/50">
                 <h4 className="font-bold text-[#1A4B9F] capitalize mb-3 flex items-center gap-2">
-                  <div className={`w-6 h-6 rounded-full ${getAvatarColor(driverName)} text-white flex items-center justify-center text-[10px] font-bold uppercase`}>
+                  <div
+                    className={`w-6 h-6 rounded-full ${getAvatarColor(driverName)} text-white flex items-center justify-center text-[10px] font-bold uppercase`}
+                  >
                     {driverName.charAt(0)}
                   </div>
                   Motorista: {driverName}
                 </h4>
 
                 <div className="space-y-4">
-                  {viagens.map(viagem => (
-                    <div key={viagem.id} className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm hover:border-blue-200 transition-colors">
+                  {viagens.map((viagem) => (
+                    <div
+                      key={viagem.id}
+                      className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm hover:border-blue-200 transition-colors"
+                    >
                       <div className="flex flex-wrap gap-4 justify-between items-center mb-4 pb-3 border-b border-gray-50">
                         <div>
                           <div className="flex items-center gap-2">
-                            <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{viagem.aguardandoSaida ? 'Aguardando saída' : `Viagem #${viagem.numero}`}</span>
-                            {viagem.estimado && <span className="text-[10px] font-semibold text-gray-400">(estimado, sem GPS)</span>}
+                            <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
+                              {viagem.aguardandoSaida
+                                ? 'Aguardando saída'
+                                : `Viagem #${viagem.numero}`}
+                            </span>
+                            {viagem.estimado && (
+                              <span className="text-[10px] font-semibold text-gray-400">
+                                (estimado, sem GPS)
+                              </span>
+                            )}
                             {!isSameDay(viagem.dataReferencia, now) && (
                               <span className="font-semibold bg-amber-100 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full text-[10px]">
                                 Dia {formatShortDate(viagem.dataReferencia)}
@@ -1179,10 +1659,14 @@ export function Admin() {
                             )}
                           </div>
                           <div className="text-sm font-semibold text-gray-800 mt-1 flex items-center gap-2">
-                            {viagem.primeiraSaida ? `Saiu às ${formatTimeWithDate(viagem.primeiraSaida, now)}` : 'Ainda no mercado'}
+                            {viagem.primeiraSaida
+                              ? `Saiu às ${formatTimeWithDate(viagem.primeiraSaida, now)}`
+                              : 'Ainda no mercado'}
                             {viagem.primeiraSaida && <span className="text-gray-300">→</span>}
                             {viagem.retornoBase ? (
-                              <span className="text-green-700">Voltou às {formatTimeWithDate(viagem.retornoBase, now)}</span>
+                              <span className="text-green-700">
+                                Voltou às {formatTimeWithDate(viagem.retornoBase, now)}
+                              </span>
                             ) : viagem.aindaFora ? (
                               <span className="text-blue-600 animate-pulse">Fora do mercado</span>
                             ) : null}
@@ -1191,18 +1675,26 @@ export function Admin() {
 
                         <div className="flex gap-6">
                           <div className="text-center">
-                            <div className="text-[10px] uppercase font-bold text-gray-400 mb-1">Tempo Fora do Mercado</div>
-                            <div className={`text-sm font-bold px-2.5 py-0.5 rounded text-center inline-block ${
-                              viagem.aindaFora
-                                ? 'text-[#E53E3E] bg-red-50 animate-pulse'
-                                : 'text-[#1A4B9F] bg-blue-50'
-                            }`}>
+                            <div className="text-[10px] uppercase font-bold text-gray-400 mb-1">
+                              Tempo Fora do Mercado
+                            </div>
+                            <div
+                              className={`text-sm font-bold px-2.5 py-0.5 rounded text-center inline-block ${
+                                viagem.aindaFora
+                                  ? 'text-[#E53E3E] bg-red-50 animate-pulse'
+                                  : 'text-[#1A4B9F] bg-blue-50'
+                              }`}
+                            >
                               {viagem.primeiraSaida ? formatDuration(viagem.tempoForaMercado) : '-'}
                             </div>
                           </div>
                           <div className="text-center">
-                            <div className="text-[10px] uppercase font-bold text-gray-400 mb-1">Entregas Feitas</div>
-                            <div className="text-sm font-bold text-gray-800 bg-gray-100 px-3 py-0.5 rounded text-center inline-block">{viagem.qtdEntregas}</div>
+                            <div className="text-[10px] uppercase font-bold text-gray-400 mb-1">
+                              Entregas Feitas
+                            </div>
+                            <div className="text-sm font-bold text-gray-800 bg-gray-100 px-3 py-0.5 rounded text-center inline-block">
+                              {viagem.qtdEntregas}
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -1210,8 +1702,13 @@ export function Admin() {
                       <div className="space-y-1">
                         {viagem.entregas.map((entrega, idx) => {
                           const isFromPreviousDay = !isSameDay(entrega.createdAt, now);
-                          const horaInicio = entrega.startedAt ? formatTimeWithDate(entrega.startedAt, now) : null;
-                          const horaFim = entrega.finishedAt ? formatTimeWithDate(entrega.finishedAt, now) : null;
+                          const horaInicio = entrega.startedAt
+                            ? formatTimeWithDate(entrega.startedAt, now)
+                            : null;
+                          const horaFim = entrega.finishedAt
+                            ? formatTimeWithDate(entrega.finishedAt, now)
+                            : null;
+                          const summary = getProcessSummary(entrega.attempts);
 
                           let tagClass = 'bg-gray-50 text-gray-600 border border-gray-200';
                           let tagText = 'Aguardando início';
@@ -1233,19 +1730,44 @@ export function Admin() {
                             <div
                               key={entrega.id}
                               className={`flex flex-wrap justify-between items-center gap-2 text-sm p-2 rounded transition-colors group cursor-pointer ${
-                                selectedDeliveryId === entrega.id ? 'bg-blue-50 ring-1 ring-blue-200' : 'hover:bg-blue-50/50'
+                                selectedDeliveryId === entrega.id
+                                  ? 'bg-blue-50 ring-1 ring-blue-200'
+                                  : 'hover:bg-blue-50/50'
                               }`}
-                              onClick={() => setSelectedDeliveryId(selectedDeliveryId === entrega.id ? null : entrega.id)}
+                              onClick={() =>
+                                setSelectedDeliveryId(
+                                  selectedDeliveryId === entrega.id ? null : entrega.id,
+                                )
+                              }
                             >
                               <div className="flex items-center gap-3">
                                 <span className="font-bold text-gray-300 w-4">{idx + 1}.</span>
                                 <div className="flex items-center flex-wrap gap-1.5">
-                                  <span className="font-semibold text-gray-700 capitalize">{entrega.customer.name}</span>
-                                  <span className="text-[11px] text-gray-400">({entrega.customer.neighborhood})</span>
+                                  <span className="font-semibold text-gray-700 capitalize">
+                                    {entrega.customer.name}
+                                  </span>
+                                  <span className="text-[11px] text-gray-400">
+                                    ({entrega.customer.neighborhood})
+                                  </span>
+                                  <OriginBadge origin={entrega.origin} />
                                   {showMarketTags && <MarketBadge name={entrega.market?.name} />}
+                                  {summary.postponeCount > 0 && (
+                                    <span className="inline-flex items-center gap-1 font-semibold bg-orange-50 text-orange-800 border border-orange-200 px-1.5 py-0.5 rounded-full text-[10px]">
+                                      <AlertTriangle size={10} /> {summary.postponeCount} tentativa(s)
+                                    </span>
+                                  )}
+                                  {summary.wasReassigned && (
+                                    <span
+                                      title={summary.lastReassignmentReason ?? undefined}
+                                      className="inline-flex items-center gap-1 font-semibold bg-indigo-50 text-[#1A4B9F] border border-indigo-200 px-1.5 py-0.5 rounded-full text-[10px]"
+                                    >
+                                      <RefreshCw size={10} /> Reatribuída
+                                    </span>
+                                  )}
                                   {isFromPreviousDay && (
                                     <span className="font-semibold bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded-full text-[10px]">
-                                      Dia {formatShortDate(entrega.createdAt)} · {formatTime(entrega.createdAt)}
+                                      Dia {formatShortDate(entrega.createdAt)} ·{' '}
+                                      {formatTime(entrega.createdAt)}
                                     </span>
                                   )}
                                 </div>
@@ -1267,7 +1789,10 @@ export function Admin() {
                                 </span>
                                 <button
                                   type="button"
-                                  onClick={(ev) => { ev.stopPropagation(); goToDetails(entrega.id); }}
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    goToDetails(entrega.id);
+                                  }}
                                   className="text-[10px] font-bold px-2 py-1 rounded-md text-[#1A4B9F] bg-white border border-blue-200 hover:bg-blue-50 transition-colors"
                                 >
                                   Detalhes ›
@@ -1289,23 +1814,44 @@ export function Admin() {
       {showHistoryModal && (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-5xl overflow-hidden flex flex-col h-[85vh]">
-
             <div className="bg-[#1A4B9F] text-white p-4 flex justify-between items-center shrink-0">
-              <h3 className="font-bold flex items-center gap-2"><Calendar size={18} /> Histórico de Entregas</h3>
-              <button onClick={closeHistoryModal} className="text-blue-200 hover:text-white"><X size={20} /></button>
+              <h3 className="font-bold flex items-center gap-2">
+                <Calendar size={18} /> Histórico de Entregas
+              </h3>
+              <button onClick={closeHistoryModal} className="text-blue-200 hover:text-white">
+                <X size={20} />
+              </button>
             </div>
 
             <div className="p-4 bg-gray-50 border-b border-gray-100 shrink-0">
               <form onSubmit={fetchHistory} className="flex flex-col sm:flex-row gap-3 items-end">
                 <div className="flex-1 w-full">
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Data Inicial</label>
-                  <input type="date" value={filters.startDate} onChange={e => updateFilter('startDate', e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-[#1A4B9F]" />
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">
+                    Data Inicial
+                  </label>
+                  <input
+                    type="date"
+                    value={filters.startDate}
+                    onChange={(e) => updateFilter('startDate', e.target.value)}
+                    className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-[#1A4B9F]"
+                  />
                 </div>
                 <div className="flex-1 w-full">
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Data Final</label>
-                  <input type="date" value={filters.endDate} onChange={e => updateFilter('endDate', e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-[#1A4B9F]" />
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">
+                    Data Final
+                  </label>
+                  <input
+                    type="date"
+                    value={filters.endDate}
+                    onChange={(e) => updateFilter('endDate', e.target.value)}
+                    className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-[#1A4B9F]"
+                  />
                 </div>
-                <button type="submit" disabled={loadingHistory} className="bg-[#1A4B9F] text-white px-6 py-2 rounded-lg text-sm font-bold shadow hover:bg-blue-800 disabled:opacity-50 h-[38px] w-full sm:w-auto">
+                <button
+                  type="submit"
+                  disabled={loadingHistory}
+                  className="bg-[#1A4B9F] text-white px-6 py-2 rounded-lg text-sm font-bold shadow hover:bg-blue-800 disabled:opacity-50 h-[38px] w-full sm:w-auto"
+                >
                   {loadingHistory ? 'Buscando...' : 'Filtrar'}
                 </button>
                 <button
@@ -1317,20 +1863,44 @@ export function Admin() {
                 </button>
               </form>
 
-              <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Motorista</label>
-                  <select value={filters.driver} onChange={e => updateFilter('driver', e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm bg-white outline-none focus:border-[#1A4B9F]">
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">Origem</label>
+                  <select
+                    value={filters.origin}
+                    onChange={(e) => updateFilter('origin', e.target.value as 'ALL' | OrderOrigin)}
+                    className="w-full border border-gray-300 rounded-lg p-2 text-sm bg-white outline-none focus:border-[#1A4B9F]"
+                  >
+                    <option value="ALL">Todas (Loja e Delivery)</option>
+                    <option value="STORE">Loja</option>
+                    <option value="DELIVERY">Delivery</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">
+                    Motorista
+                  </label>
+                  <select
+                    value={filters.driver}
+                    onChange={(e) => updateFilter('driver', e.target.value)}
+                    className="w-full border border-gray-300 rounded-lg p-2 text-sm bg-white outline-none focus:border-[#1A4B9F]"
+                  >
                     <option value="ALL">Todos</option>
                     <option value="NONE">Sem motorista</option>
                     {historyDrivers.map(([driverId, driverName]) => (
-                      <option key={driverId} value={driverId}>{driverName}</option>
+                      <option key={driverId} value={driverId}>
+                        {driverName}
+                      </option>
                     ))}
                   </select>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-gray-600 mb-1">Situação</label>
-                  <select value={filters.status} onChange={e => updateFilter('status', e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm bg-white outline-none focus:border-[#1A4B9F]">
+                  <select
+                    value={filters.status}
+                    onChange={(e) => updateFilter('status', e.target.value)}
+                    className="w-full border border-gray-300 rounded-lg p-2 text-sm bg-white outline-none focus:border-[#1A4B9F]"
+                  >
                     <option value="ALL">Todas</option>
                     <option value="PENDING">Pendentes</option>
                     <option value="IN_TRANSIT">Em andamento</option>
@@ -1347,7 +1917,7 @@ export function Admin() {
                   type="text"
                   placeholder="Buscar por cliente, motorista ou bairro nos resultados abaixo..."
                   value={filters.search}
-                  onChange={e => updateFilter('search', e.target.value)}
+                  onChange={(e) => updateFilter('search', e.target.value)}
                   className="w-full border border-gray-300 rounded-lg p-2 pl-9 text-sm outline-none focus:border-[#1A4B9F]"
                 />
               </div>
@@ -1358,6 +1928,7 @@ export function Admin() {
                 <thead className="bg-white sticky top-0 shadow-sm">
                   <tr className="text-gray-400 border-b border-gray-100 text-[11px] uppercase">
                     <th className="p-4 font-medium">Data</th>
+                    <th className="p-4 font-medium">Origem</th>
                     <th className="p-4 font-medium">Cliente</th>
                     {showMarketTags && <th className="p-4 font-medium">Mercado</th>}
                     <th className="p-4 font-medium">Local</th>
@@ -1369,51 +1940,111 @@ export function Admin() {
                 </thead>
                 <tbody className="text-gray-700">
                   {filteredHistory.length === 0 && (
-                    <tr><td colSpan={showMarketTags ? 8 : 7} className="p-8 text-center text-gray-400 text-sm">Nenhuma entrega encontrada para este período.</td></tr>
-                  )}
-                  {filteredHistory.map((h) => (
-                    <tr key={h.id} onClick={() => goToDetails(h.id, true)} className="border-b border-gray-50 hover:bg-gray-50 transition-colors cursor-pointer">
-                      <td className="p-4 font-medium text-gray-600">{formatDate(h.createdAt)} <span className="text-[10px] ml-1">{formatTime(h.createdAt)}</span></td>
-                      <td className="p-4 font-semibold text-gray-800 capitalize">{h.customer.name}</td>
-                      {showMarketTags && <td className="p-4"><MarketBadge name={h.market?.name} /></td>}
-                      <td className="p-4 text-gray-500">{h.customer.neighborhood}</td>
-                      <td className="p-4 text-gray-600">{h.driver?.name || '-'}</td>
-                      <td className="p-4"><PaymentChips delivery={h} /></td>
-                      <td className="p-4">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {h.assignedAt && (
-                            <span className="text-[10px] font-semibold px-2 py-1 rounded-md bg-amber-50 text-amber-800">
-                              Atribuída às {formatTime(h.assignedAt)}
-                            </span>
-                          )}
-                          {h.startedAt && (
-                            <span className="text-[10px] font-semibold px-2 py-1 rounded-md bg-indigo-50 text-[#1A4B9F]">
-                              Iniciada às {formatTime(h.startedAt)}
-                            </span>
-                          )}
-                          {h.status === 'DELIVERED' ? (
-                            <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-green-50 text-green-700">Entregue às {formatTime(h.finishedAt)}</span>
-                          ) : h.status === 'CANCELED' ? (
-                            <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-red-50 text-red-700">Cancelada</span>
-                          ) : h.status === 'POSTPONED' ? (
-                            <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-orange-50 text-orange-700">Adiada</span>
-                          ) : h.status === 'IN_TRANSIT' && h.startedAt ? (
-                            <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-blue-50 text-blue-700">Em rota</span>
-                          ) : h.status === 'IN_TRANSIT' ? (
-                            <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-orange-50 text-orange-700">Aguardando saída</span>
-                          ) : (
-                            <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-gray-100 text-gray-600">Pendente</span>
-                          )}
-                        </div>
+                    <tr>
+                      <td
+                        colSpan={showMarketTags ? 9 : 8}
+                        className="p-8 text-center text-gray-400 text-sm"
+                      >
+                        Nenhuma entrega encontrada para este período.
                       </td>
-                      <td className="p-4 text-gray-300"><ChevronRight size={16} /></td>
                     </tr>
-                  ))}
+                  )}
+                  {filteredHistory.map((h) => {
+                    const summary = getProcessSummary(h.attempts);
+                    return (
+                      <tr
+                        key={h.id}
+                        onClick={() => goToDetails(h.id, true)}
+                        className="border-b border-gray-50 hover:bg-gray-50 transition-colors cursor-pointer"
+                      >
+                        <td className="p-4 font-medium text-gray-600">
+                          {formatDate(h.createdAt)}{' '}
+                          <span className="text-[10px] ml-1">{formatTime(h.createdAt)}</span>
+                        </td>
+                        <td className="p-4">
+                          <OriginBadge origin={h.origin} />
+                        </td>
+                        <td className="p-4 font-semibold text-gray-800 capitalize">
+                          <div className="flex items-center gap-1.5">
+                            <span>{h.customer.name}</span>
+                            {summary.postponeCount > 0 && (
+                              <span
+                                title={`${summary.postponeCount} tentativa(s) adiada(s)`}
+                                className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-orange-50 text-orange-700 border border-orange-200"
+                              >
+                                <AlertTriangle size={10} /> {summary.postponeCount}
+                              </span>
+                            )}
+                            {summary.wasReassigned && (
+                              <span
+                                title={summary.lastReassignmentReason ?? 'Reatribuída'}
+                                className="inline-flex items-center text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-indigo-50 text-[#1A4B9F] border border-indigo-200"
+                              >
+                                <RefreshCw size={10} />
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        {showMarketTags && (
+                          <td className="p-4">
+                            <MarketBadge name={h.market?.name} />
+                          </td>
+                        )}
+                        <td className="p-4 text-gray-500">{h.customer.neighborhood}</td>
+                        <td className="p-4 text-gray-600">{h.driver?.name || '-'}</td>
+                        <td className="p-4">
+                          <PaymentChips delivery={h} />
+                        </td>
+                        <td className="p-4">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {h.assignedAt && (
+                              <span className="text-[10px] font-semibold px-2 py-1 rounded-md bg-amber-50 text-amber-800">
+                                Atribuída às {formatTime(h.assignedAt)}
+                              </span>
+                            )}
+                            {h.startedAt && (
+                              <span className="text-[10px] font-semibold px-2 py-1 rounded-md bg-indigo-50 text-[#1A4B9F]">
+                                Iniciada às {formatTime(h.startedAt)}
+                              </span>
+                            )}
+                            {h.status === 'DELIVERED' ? (
+                              <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-green-50 text-green-700">
+                                Entregue às {formatTime(h.finishedAt)}
+                              </span>
+                            ) : h.status === 'CANCELED' ? (
+                              <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-red-50 text-red-700">
+                                Cancelada
+                              </span>
+                            ) : h.status === 'POSTPONED' ? (
+                              <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-orange-50 text-orange-700">
+                                Adiada
+                              </span>
+                            ) : h.status === 'IN_TRANSIT' && h.startedAt ? (
+                              <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-blue-50 text-blue-700">
+                                Em rota
+                              </span>
+                            ) : h.status === 'IN_TRANSIT' ? (
+                              <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-orange-50 text-orange-700">
+                                Aguardando saída
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-gray-100 text-gray-600">
+                                Pendente
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="p-4 text-gray-300">
+                          <ChevronRight size={16} />
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
-            <div className="bg-white border-t border-gray-100 p-3 shrink-0 flex justify-between items-center text-xs text-gray-500 font-semibold">
+            <div className="bg-white border-t border-gray-100 p-3 shrink-0 flex justify-between items-center text-xs text-gray-500 font-semibold flex-wrap gap-2">
               <span>Mostrando {filteredHistory.length} entregas</span>
               <span className="flex items-center gap-4 flex-wrap justify-end">
                 <span className="text-green-700">Já pagas: {formatBRL(totalPaid)}</span>
@@ -1429,49 +2060,129 @@ export function Admin() {
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl overflow-hidden flex flex-col max-h-[90vh]">
             <div className="bg-indigo-600 text-white p-4 flex justify-between items-center shrink-0">
-              <h3 className="font-bold flex items-center gap-2"><Store size={18} /> Gerenciar Mercados</h3>
-              <button onClick={() => setShowMarketModal(false)} className="text-indigo-200 hover:text-white"><X size={20} /></button>
+              <h3 className="font-bold flex items-center gap-2">
+                <Store size={18} /> Gerenciar Mercados
+              </h3>
+              <button
+                onClick={() => setShowMarketModal(false)}
+                className="text-indigo-200 hover:text-white"
+              >
+                <X size={20} />
+              </button>
             </div>
 
             <div className="flex flex-col md:flex-row overflow-hidden">
               <div className="w-full md:w-2/5 p-5 border-r border-gray-100 bg-gray-50 overflow-y-auto">
                 <h4 className="text-sm font-bold text-gray-800 mb-4 flex items-center gap-2">
-                  {editingMarketId ? <Pencil size={16} className="text-indigo-600" /> : <Store size={16} className="text-indigo-600" />}
+                  {editingMarketId ? (
+                    <Pencil size={16} className="text-indigo-600" />
+                  ) : (
+                    <Store size={16} className="text-indigo-600" />
+                  )}
                   {editingMarketId ? 'Editar Mercado' : 'Novo Mercado'}
                 </h4>
                 <form onSubmit={handleSaveMarket} className="space-y-4">
                   <div>
                     <label className="block text-xs font-semibold text-gray-600 mb-1">Nome *</label>
-                    <input required type="text" value={marketForm.name} onChange={e => setMarketForm({...marketForm, name: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm" placeholder="Ex.: PreçoBom Centro" />
+                    <input
+                      required
+                      type="text"
+                      value={marketForm.name}
+                      onChange={(e) => setMarketForm({ ...marketForm, name: e.target.value })}
+                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm"
+                      placeholder="Ex.: PreçoBom Centro"
+                    />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-gray-600 mb-1">Endereço (opcional)</label>
-                    <input type="text" value={marketForm.address} onChange={e => setMarketForm({...marketForm, address: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm" placeholder="Rua, número, bairro" />
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      Endereço (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={marketForm.address}
+                      onChange={(e) => setMarketForm({ ...marketForm, address: e.target.value })}
+                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm"
+                      placeholder="Rua, número, bairro"
+                    />
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-xs font-semibold text-gray-600 mb-1">Latitude *</label>
-                      <input required type="text" inputMode="decimal" value={marketForm.latitude} onChange={e => setMarketForm({...marketForm, latitude: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm" placeholder="-24.4965" />
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Latitude *
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        inputMode="decimal"
+                        value={marketForm.latitude}
+                        onChange={(e) => setMarketForm({ ...marketForm, latitude: e.target.value })}
+                        className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm"
+                        placeholder="-24.4965"
+                      />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-gray-600 mb-1">Longitude *</label>
-                      <input required type="text" inputMode="decimal" value={marketForm.longitude} onChange={e => setMarketForm({...marketForm, longitude: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm" placeholder="-47.8423" />
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Longitude *
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        inputMode="decimal"
+                        value={marketForm.longitude}
+                        onChange={(e) => setMarketForm({ ...marketForm, longitude: e.target.value })}
+                        className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm"
+                        placeholder="-47.8423"
+                      />
                     </div>
                   </div>
-                  <button type="button" onClick={useMyLocation} disabled={locating} className="w-full flex items-center justify-center gap-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-100 py-2 rounded-lg transition-colors disabled:opacity-50">
-                    <Crosshair size={14} /> {locating ? 'Buscando localização...' : 'Usar minha localização atual'}
+                  <button
+                    type="button"
+                    onClick={useMyLocation}
+                    disabled={locating}
+                    className="w-full flex items-center justify-center gap-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-100 py-2 rounded-lg transition-colors disabled:opacity-50"
+                  >
+                    <Crosshair size={14} />{' '}
+                    {locating ? 'Buscando localização...' : 'Usar minha localização atual'}
                   </button>
                   <div>
-                    <label className="block text-xs font-semibold text-gray-600 mb-1">Raio da cerca virtual (metros)</label>
-                    <input required type="number" min={10} max={2000} value={marketForm.radiusMeters} onChange={e => setMarketForm({...marketForm, radiusMeters: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm" />
-                    <p className="text-[11px] text-gray-400 mt-1">O motorista conta como "no mercado" dentro deste raio.</p>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      Raio da cerca virtual (metros)
+                    </label>
+                    <input
+                      required
+                      type="number"
+                      min={10}
+                      max={2000}
+                      value={marketForm.radiusMeters}
+                      onChange={(e) =>
+                        setMarketForm({ ...marketForm, radiusMeters: e.target.value })
+                      }
+                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-indigo-600 text-sm"
+                    />
+                    <p className="text-[11px] text-gray-400 mt-1">
+                      O motorista conta como "no mercado" dentro deste raio.
+                    </p>
                   </div>
                   <div className="flex gap-2">
-                    <button type="submit" disabled={loadingMarket} className="flex-1 bg-indigo-600 text-white font-bold text-sm py-3 rounded-lg shadow-sm hover:bg-indigo-700 transition-colors disabled:opacity-50">
-                      {loadingMarket ? 'Salvando...' : editingMarketId ? 'Salvar Alterações' : 'Cadastrar Mercado'}
+                    <button
+                      type="submit"
+                      disabled={loadingMarket}
+                      className="flex-1 bg-indigo-600 text-white font-bold text-sm py-3 rounded-lg shadow-sm hover:bg-indigo-700 transition-colors disabled:opacity-50"
+                    >
+                      {loadingMarket
+                        ? 'Salvando...'
+                        : editingMarketId
+                          ? 'Salvar Alterações'
+                          : 'Cadastrar Mercado'}
                     </button>
                     {editingMarketId && (
-                      <button type="button" onClick={cancelEditMarket} className="px-4 text-sm font-semibold text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Cancelar</button>
+                      <button
+                        type="button"
+                        onClick={cancelEditMarket}
+                        className="px-4 text-sm font-semibold text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
+                      >
+                        Cancelar
+                      </button>
                     )}
                   </div>
                 </form>
@@ -1481,30 +2192,58 @@ export function Admin() {
                 <h4 className="text-sm font-bold text-gray-800 mb-4 flex items-center gap-2">
                   <Shield size={16} className="text-indigo-600" /> Mercados Cadastrados
                 </h4>
-                {markets.length === 0 && <p className="text-sm text-gray-400">Nenhum mercado cadastrado.</p>}
+                {markets.length === 0 && (
+                  <p className="text-sm text-gray-400">Nenhum mercado cadastrado.</p>
+                )}
                 <div className="space-y-3">
-                  {markets.map(m => (
-                    <div key={m.id} className={`border rounded-lg p-3 ${m.active ? 'border-gray-200' : 'border-gray-200 bg-gray-50 opacity-70'}`}>
+                  {markets.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`border rounded-lg p-3 ${
+                        m.active ? 'border-gray-200' : 'border-gray-200 bg-gray-50 opacity-70'
+                      }`}
+                    >
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <p className="font-bold text-gray-800 text-sm flex items-center gap-2">
                             {m.name}
-                            {!m.active && <span className="text-[10px] font-bold bg-gray-200 text-gray-600 px-2 py-0.5 rounded-full">Desativado</span>}
+                            {!m.active && (
+                              <span className="text-[10px] font-bold bg-gray-200 text-gray-600 px-2 py-0.5 rounded-full">
+                                Desativado
+                              </span>
+                            )}
                           </p>
                           {m.address && <p className="text-xs text-gray-500">{m.address}</p>}
                           <p className="text-[11px] text-gray-400 mt-0.5">
-                            {m.latitude.toFixed(5)}, {m.longitude.toFixed(5)} · raio {m.radiusMeters} m
+                            {m.latitude.toFixed(5)}, {m.longitude.toFixed(5)} · raio{' '}
+                            {m.radiusMeters} m
                           </p>
                           <p className="text-[11px] text-gray-500 mt-1">
-                            {m._count?.users ?? 0} caixa(s) · {m._count?.customers ?? 0} cliente(s) · {m._count?.deliveries ?? 0} entrega(s)
+                            {m._count?.users ?? 0} caixa(s) · {m._count?.customers ?? 0} cliente(s)
+                            · {m._count?.deliveries ?? 0} entrega(s)
                           </p>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
-                          <button onClick={() => startEditMarket(m)} className="p-1.5 text-gray-400 hover:text-indigo-600" title="Editar"><Pencil size={15} /></button>
-                          <button onClick={() => handleToggleMarket(m)} className="text-[11px] font-semibold px-2 py-1 rounded-md border border-gray-200 text-gray-600 hover:bg-gray-50">
+                          <button
+                            onClick={() => startEditMarket(m)}
+                            className="p-1.5 text-gray-400 hover:text-indigo-600"
+                            title="Editar"
+                          >
+                            <Pencil size={15} />
+                          </button>
+                          <button
+                            onClick={() => handleToggleMarket(m)}
+                            className="text-[11px] font-semibold px-2 py-1 rounded-md border border-gray-200 text-gray-600 hover:bg-gray-50"
+                          >
                             {m.active ? 'Desativar' : 'Ativar'}
                           </button>
-                          <button onClick={() => handleDeleteMarket(m)} className="p-1.5 text-red-400 hover:text-red-600" title="Excluir"><Trash2 size={15} /></button>
+                          <button
+                            onClick={() => handleDeleteMarket(m)}
+                            className="p-1.5 text-red-400 hover:text-red-600"
+                            title="Excluir"
+                          >
+                            <Trash2 size={15} />
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -1520,8 +2259,18 @@ export function Admin() {
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-5xl overflow-hidden flex flex-col h-[85vh]">
             <div className="bg-amber-600 text-white p-4 flex justify-between items-center shrink-0">
-              <h3 className="font-bold flex items-center gap-2"><User size={18} /> Gerenciar Clientes</h3>
-              <button onClick={() => { setShowCustomerModal(false); setEditingCustomer(null); }} className="text-amber-100 hover:text-white"><X size={20} /></button>
+              <h3 className="font-bold flex items-center gap-2">
+                <User size={18} /> Gerenciar Clientes
+              </h3>
+              <button
+                onClick={() => {
+                  setShowCustomerModal(false);
+                  setEditingCustomer(null);
+                }}
+                className="text-amber-100 hover:text-white"
+              >
+                <X size={20} />
+              </button>
             </div>
 
             <div className="p-4 bg-gray-50 border-b border-gray-100 shrink-0 space-y-3">
@@ -1532,24 +2281,33 @@ export function Admin() {
                     type="text"
                     placeholder="Buscar por nome, telefone, bairro ou rua..."
                     value={customerFilters.search}
-                    onChange={e => setCustomerFilters(prev => ({ ...prev, search: e.target.value }))}
+                    onChange={(e) =>
+                      setCustomerFilters((prev) => ({ ...prev, search: e.target.value }))
+                    }
                     className="w-full border border-gray-300 rounded-lg p-2 pl-9 text-sm bg-white outline-none focus:border-amber-600"
                   />
                 </div>
                 <select
                   value={customerFilters.marketId}
-                  onChange={e => setCustomerFilters(prev => ({ ...prev, marketId: e.target.value }))}
+                  onChange={(e) =>
+                    setCustomerFilters((prev) => ({ ...prev, marketId: e.target.value }))
+                  }
                   className="w-full border border-gray-300 rounded-lg p-2 text-sm bg-white outline-none focus:border-amber-600"
                 >
                   <option value="ALL">Todos os mercados</option>
                   <option value="NONE">Sem mercado vinculado</option>
-                  {markets.map(m => (
-                    <option key={m.id} value={m.id}>{m.name}{m.active ? '' : ' (desativado)'}</option>
+                  {markets.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                      {m.active ? '' : ' (desativado)'}
+                    </option>
                   ))}
                 </select>
                 <select
                   value={customerFilters.type}
-                  onChange={e => setCustomerFilters(prev => ({ ...prev, type: e.target.value }))}
+                  onChange={(e) =>
+                    setCustomerFilters((prev) => ({ ...prev, type: e.target.value }))
+                  }
                   className="w-full border border-gray-300 rounded-lg p-2 text-sm bg-white outline-none focus:border-amber-600"
                 >
                   <option value="ALL">Todos os tipos (Urbano e Rural)</option>
@@ -1583,8 +2341,13 @@ export function Admin() {
                         </td>
                       </tr>
                     )}
-                    {filteredCustomers.map(c => (
-                      <tr key={c.id} className={`border-b border-gray-50 transition-colors ${editingCustomer?.id === c.id ? 'bg-amber-50/70' : 'hover:bg-gray-50'}`}>
+                    {filteredCustomers.map((c) => (
+                      <tr
+                        key={c.id}
+                        className={`border-b border-gray-50 transition-colors ${
+                          editingCustomer?.id === c.id ? 'bg-amber-50/70' : 'hover:bg-gray-50'
+                        }`}
+                      >
                         <td className="p-4">
                           <div className="flex items-center gap-2">
                             <span className="font-semibold text-gray-800 capitalize">{c.name}</span>
@@ -1597,10 +2360,16 @@ export function Admin() {
                         </td>
                         <td className="p-4 text-gray-500 text-xs">{c.phone || '-'}</td>
                         <td className="p-4 text-gray-600 text-xs whitespace-normal max-w-[260px]">
-                          {[c.neighborhood, [c.street, c.number].filter(Boolean).join(', ')].filter(Boolean).join(' — ') || '-'}
+                          {[c.neighborhood, [c.street, c.number].filter(Boolean).join(', ')]
+                            .filter(Boolean)
+                            .join(' — ') || '-'}
                         </td>
                         <td className="p-4 text-xs">
-                          {c.market?.name ? <MarketBadge name={c.market.name} /> : <span className="text-gray-400">Compartilhado</span>}
+                          {c.market?.name ? (
+                            <MarketBadge name={c.market.name} />
+                          ) : (
+                            <span className="text-gray-400">Compartilhado</span>
+                          )}
                         </td>
                         <td className="p-4">
                           <div className="flex items-center justify-center gap-2">
@@ -1631,8 +2400,12 @@ export function Admin() {
             </div>
 
             <div className="bg-white border-t border-gray-100 p-3 shrink-0 flex justify-between items-center text-xs text-gray-500 font-semibold">
-              <span>Mostrando {filteredCustomers.length} de {customersList.length} clientes</span>
-              {(customerFilters.search || customerFilters.marketId !== 'ALL' || customerFilters.type !== 'ALL') && (
+              <span>
+                Mostrando {filteredCustomers.length} de {customersList.length} clientes
+              </span>
+              {(customerFilters.search ||
+                customerFilters.marketId !== 'ALL' ||
+                customerFilters.type !== 'ALL') && (
                 <button
                   type="button"
                   onClick={() => setCustomerFilters({ search: '', marketId: 'ALL', type: 'ALL' })}
@@ -1653,7 +2426,11 @@ export function Admin() {
               <h3 className="font-bold flex items-center gap-2">
                 <Pencil size={17} /> Editar Cliente
               </h3>
-              <button type="button" onClick={cancelEditCustomer} className="text-amber-100 hover:text-white">
+              <button
+                type="button"
+                onClick={cancelEditCustomer}
+                className="text-amber-100 hover:text-white"
+              >
                 <X size={20} />
               </button>
             </div>
@@ -1661,14 +2438,27 @@ export function Admin() {
             <form onSubmit={handleSaveCustomer} className="p-5 space-y-4 overflow-y-auto">
               <button
                 type="button"
-                onClick={() => setCustomerEditForm(prev => ({ ...prev, isRural: !prev.isRural }))}
+                onClick={() =>
+                  setCustomerEditForm((prev) => ({ ...prev, isRural: !prev.isRural }))
+                }
                 className={`w-full flex items-start gap-3 text-left p-3 rounded-lg border-2 transition-colors ${
-                  customerEditForm.isRural ? 'bg-amber-50 border-amber-400' : 'bg-white border-gray-200 hover:bg-gray-50'
+                  customerEditForm.isRural
+                    ? 'bg-amber-50 border-amber-400'
+                    : 'bg-white border-gray-200 hover:bg-gray-50'
                 }`}
               >
-                <Sprout size={20} className={customerEditForm.isRural ? 'text-amber-600 mt-0.5' : 'text-gray-400 mt-0.5'} />
+                <Sprout
+                  size={20}
+                  className={
+                    customerEditForm.isRural ? 'text-amber-600 mt-0.5' : 'text-gray-400 mt-0.5'
+                  }
+                />
                 <span className="flex-1">
-                  <span className={`block text-xs font-extrabold ${customerEditForm.isRural ? 'text-amber-800' : 'text-gray-600'}`}>
+                  <span
+                    className={`block text-xs font-extrabold ${
+                      customerEditForm.isRural ? 'text-amber-800' : 'text-gray-600'
+                    }`}
+                  >
                     {customerEditForm.isRural ? 'É SÍTIO / ZONA RURAL' : 'É sítio / zona rural?'}
                   </span>
                   <span className="block text-[11px] text-gray-500 leading-snug">
@@ -1677,7 +2467,13 @@ export function Admin() {
                       : 'Marque se o cliente mora em sítio ou zona rural sem endereço formal.'}
                   </span>
                 </span>
-                <span className={`mt-0.5 w-9 h-5 rounded-full flex items-center px-0.5 transition-colors ${customerEditForm.isRural ? 'bg-amber-500 justify-end' : 'bg-gray-300 justify-start'}`}>
+                <span
+                  className={`mt-0.5 w-9 h-5 rounded-full flex items-center px-0.5 transition-colors ${
+                    customerEditForm.isRural
+                      ? 'bg-amber-500 justify-end'
+                      : 'bg-gray-300 justify-start'
+                  }`}
+                >
                   <span className="w-4 h-4 bg-white rounded-full shadow" />
                 </span>
               </button>
@@ -1689,17 +2485,23 @@ export function Admin() {
                     required
                     type="text"
                     value={customerEditForm.name}
-                    onChange={e => setCustomerEditForm(prev => ({ ...prev, name: e.target.value }))}
+                    onChange={(e) =>
+                      setCustomerEditForm((prev) => ({ ...prev, name: e.target.value }))
+                    }
                     className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-amber-600 text-sm"
                     placeholder="Nome do cliente"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">Telefone / WhatsApp</label>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">
+                    Telefone / WhatsApp
+                  </label>
                   <input
                     type="text"
                     value={customerEditForm.phone}
-                    onChange={e => setCustomerEditForm(prev => ({ ...prev, phone: e.target.value }))}
+                    onChange={(e) =>
+                      setCustomerEditForm((prev) => ({ ...prev, phone: e.target.value }))
+                    }
                     className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-amber-600 text-sm"
                     placeholder="(13) 99999-9999"
                   />
@@ -1713,7 +2515,9 @@ export function Admin() {
                     required
                     type="text"
                     value={customerEditForm.neighborhood}
-                    onChange={e => setCustomerEditForm(prev => ({ ...prev, neighborhood: e.target.value }))}
+                    onChange={(e) =>
+                      setCustomerEditForm((prev) => ({ ...prev, neighborhood: e.target.value }))
+                    }
                     className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-amber-600 text-sm"
                     placeholder="Bairro"
                   />
@@ -1722,12 +2526,17 @@ export function Admin() {
                   <label className="block text-xs font-semibold text-gray-600 mb-1">Mercado</label>
                   <select
                     value={customerEditForm.marketId}
-                    onChange={e => setCustomerEditForm(prev => ({ ...prev, marketId: e.target.value }))}
+                    onChange={(e) =>
+                      setCustomerEditForm((prev) => ({ ...prev, marketId: e.target.value }))
+                    }
                     className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-amber-600 text-sm"
                   >
                     <option value="">Compartilhado (sem mercado fixo)</option>
-                    {markets.map(m => (
-                      <option key={m.id} value={m.id}>{m.name}{m.active ? '' : ' (desativado)'}</option>
+                    {markets.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                        {m.active ? '' : ' (desativado)'}
+                      </option>
                     ))}
                   </select>
                 </div>
@@ -1742,7 +2551,9 @@ export function Admin() {
                     required={!customerEditForm.isRural}
                     type="text"
                     value={customerEditForm.street}
-                    onChange={e => setCustomerEditForm(prev => ({ ...prev, street: e.target.value }))}
+                    onChange={(e) =>
+                      setCustomerEditForm((prev) => ({ ...prev, street: e.target.value }))
+                    }
                     className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-amber-600 text-sm"
                     placeholder="Nome da rua"
                   />
@@ -1755,7 +2566,9 @@ export function Admin() {
                     required={!customerEditForm.isRural}
                     type="text"
                     value={customerEditForm.number}
-                    onChange={e => setCustomerEditForm(prev => ({ ...prev, number: e.target.value }))}
+                    onChange={(e) =>
+                      setCustomerEditForm((prev) => ({ ...prev, number: e.target.value }))
+                    }
                     className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-amber-600 text-sm"
                     placeholder="123"
                   />
@@ -1763,11 +2576,15 @@ export function Admin() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Ponto de Referência</label>
+                <label className="block text-xs font-semibold text-gray-600 mb-1">
+                  Ponto de Referência
+                </label>
                 <input
                   type="text"
                   value={customerEditForm.reference}
-                  onChange={e => setCustomerEditForm(prev => ({ ...prev, reference: e.target.value }))}
+                  onChange={(e) =>
+                    setCustomerEditForm((prev) => ({ ...prev, reference: e.target.value }))
+                  }
                   className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-amber-600 text-sm"
                   placeholder="Próximo à praça, portão azul..."
                 />
@@ -1798,26 +2615,57 @@ export function Admin() {
       {showUserModal && (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-5xl overflow-hidden flex flex-col max-h-[90vh]">
-
             <div className="bg-[#1A4B9F] text-white p-4 flex justify-between items-center shrink-0">
-              <h3 className="font-bold flex items-center gap-2"><Users size={18} /> Gerenciar Equipe</h3>
-              <button onClick={() => { setShowUserModal(false); cancelEditUser(); }} className="text-blue-200 hover:text-white"><X size={20} /></button>
+              <h3 className="font-bold flex items-center gap-2">
+                <Users size={18} /> Gerenciar Equipe
+              </h3>
+              <button
+                onClick={() => {
+                  setShowUserModal(false);
+                  cancelEditUser();
+                }}
+                className="text-blue-200 hover:text-white"
+              >
+                <X size={20} />
+              </button>
             </div>
 
             <div className="flex flex-col md:flex-row h-full overflow-hidden">
               <div className="w-full md:w-1/3 p-5 border-r border-gray-100 bg-gray-50 overflow-y-auto">
                 <h4 className="text-sm font-bold text-gray-800 mb-4 flex items-center gap-2">
-                  {editingUserId ? <Pencil size={16} className="text-[#1A4B9F]" /> : <UserPlus size={16} className="text-[#1A4B9F]" />}
+                  {editingUserId ? (
+                    <Pencil size={16} className="text-[#1A4B9F]" />
+                  ) : (
+                    <UserPlus size={16} className="text-[#1A4B9F]" />
+                  )}
                   {editingUserId ? 'Editar Usuário' : 'Novo Usuário'}
                 </h4>
                 <form onSubmit={handleSaveUser} className="space-y-4">
                   <div>
-                    <label className="block text-xs font-semibold text-gray-600 mb-1">Nome Completo *</label>
-                    <input required type="text" value={newUser.name} onChange={e => setNewUser({...newUser, name: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm" placeholder="Nome do funcionário" />
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      Nome Completo *
+                    </label>
+                    <input
+                      required
+                      type="text"
+                      value={newUser.name}
+                      onChange={(e) => setNewUser({ ...newUser, name: e.target.value })}
+                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
+                      placeholder="Nome do funcionário"
+                    />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-gray-600 mb-1">E-mail de Acesso *</label>
-                    <input required type="email" value={newUser.email} onChange={e => setNewUser({...newUser, email: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm" placeholder="email@precobom.com" />
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      E-mail de Acesso *
+                    </label>
+                    <input
+                      required
+                      type="email"
+                      value={newUser.email}
+                      onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
+                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
+                      placeholder="email@precobom.com"
+                    />
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-gray-600 mb-1">
@@ -1827,40 +2675,77 @@ export function Admin() {
                       required={!editingUserId}
                       type="password"
                       value={newUser.password}
-                      onChange={e => setNewUser({...newUser, password: e.target.value})}
+                      onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
                       className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
-                      placeholder={editingUserId ? 'Deixe em branco para manter' : 'Digite uma senha segura'}
+                      placeholder={
+                        editingUserId ? 'Deixe em branco para manter' : 'Digite uma senha segura'
+                      }
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-gray-600 mb-1">Cargo / Função *</label>
-                    <select value={newUser.role} onChange={e => handleChangeRole(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm">
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      Cargo / Função *
+                    </label>
+                    <select
+                      value={newUser.role}
+                      onChange={(e) => handleChangeRole(e.target.value)}
+                      className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
+                    >
                       <option value="MOTORISTA">Motorista (App Mobile)</option>
                       <option value="CAIXA">Caixa (PWA)</option>
                       <option value="ADMIN">Administrador (PWA)</option>
                     </select>
                     {newUser.role === 'MOTORISTA' && (
-                      <p className="text-[11px] text-gray-400 mt-1">Motoristas atendem todos os mercados.</p>
+                      <p className="text-[11px] text-gray-400 mt-1">
+                        Motoristas atendem todos os mercados.
+                      </p>
                     )}
                   </div>
                   {newUser.role === 'CAIXA' && (
                     <div>
-                      <label className="block text-xs font-semibold text-gray-600 mb-1">Mercado do Caixa *</label>
-                      <select required value={newUser.marketId} onChange={e => setNewUser({...newUser, marketId: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm">
-                        <option value="" disabled>Selecione o mercado</option>
-                        {activeMarkets.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Mercado do Caixa *
+                      </label>
+                      <select
+                        required
+                        value={newUser.marketId}
+                        onChange={(e) => setNewUser({ ...newUser, marketId: e.target.value })}
+                        className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
+                      >
+                        <option value="" disabled>
+                          Selecione o mercado
+                        </option>
+                        {activeMarkets.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name}
+                          </option>
+                        ))}
                       </select>
                       {activeMarkets.length === 0 && (
-                        <p className="text-[11px] text-red-500 mt-1">Cadastre um mercado antes (botão "Mercados").</p>
+                        <p className="text-[11px] text-red-500 mt-1">
+                          Cadastre um mercado antes (botão "Mercados").
+                        </p>
                       )}
                     </div>
                   )}
                   <div className="flex gap-2 pt-1">
-                    <button type="submit" disabled={loadingUser} className="flex-1 bg-[#1A4B9F] text-white font-bold text-sm py-3 rounded-lg shadow-sm hover:bg-blue-800 active:bg-blue-900 transition-colors disabled:opacity-50">
-                      {loadingUser ? 'Salvando...' : editingUserId ? 'Salvar Alterações' : 'Cadastrar Usuário'}
+                    <button
+                      type="submit"
+                      disabled={loadingUser}
+                      className="flex-1 bg-[#1A4B9F] text-white font-bold text-sm py-3 rounded-lg shadow-sm hover:bg-blue-800 active:bg-blue-900 transition-colors disabled:opacity-50"
+                    >
+                      {loadingUser
+                        ? 'Salvando...'
+                        : editingUserId
+                          ? 'Salvar Alterações'
+                          : 'Cadastrar Usuário'}
                     </button>
                     {editingUserId && (
-                      <button type="button" onClick={cancelEditUser} className="px-4 text-sm font-semibold text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50">
+                      <button
+                        type="button"
+                        onClick={cancelEditUser}
+                        className="px-4 text-sm font-semibold text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
+                      >
                         Cancelar
                       </button>
                     )}
@@ -1871,9 +2756,12 @@ export function Admin() {
               <div className="w-full md:w-2/3 p-5 overflow-y-auto bg-white flex flex-col">
                 <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
                   <h4 className="text-sm font-bold text-gray-800 flex items-center gap-2">
-                    <Shield size={16} className="text-[#1A4B9F]" /> Usuários Cadastrados ({filteredUsers.length})
+                    <Shield size={16} className="text-[#1A4B9F]" /> Usuários Cadastrados (
+                    {filteredUsers.length})
                   </h4>
-                  {(userFilters.search || userFilters.role !== 'ALL' || userFilters.marketId !== 'ALL') && (
+                  {(userFilters.search ||
+                    userFilters.role !== 'ALL' ||
+                    userFilters.marketId !== 'ALL') && (
                     <button
                       type="button"
                       onClick={() => setUserFilters({ search: '', role: 'ALL', marketId: 'ALL' })}
@@ -1891,13 +2779,15 @@ export function Admin() {
                       type="text"
                       placeholder="Buscar nome ou e-mail..."
                       value={userFilters.search}
-                      onChange={e => setUserFilters(prev => ({ ...prev, search: e.target.value }))}
+                      onChange={(e) =>
+                        setUserFilters((prev) => ({ ...prev, search: e.target.value }))
+                      }
                       className="w-full border border-gray-300 rounded-lg p-2 pl-8 text-xs outline-none focus:border-[#1A4B9F]"
                     />
                   </div>
                   <select
                     value={userFilters.role}
-                    onChange={e => setUserFilters(prev => ({ ...prev, role: e.target.value }))}
+                    onChange={(e) => setUserFilters((prev) => ({ ...prev, role: e.target.value }))}
                     className="w-full border border-gray-300 rounded-lg p-2 text-xs bg-white outline-none focus:border-[#1A4B9F]"
                   >
                     <option value="ALL">Todas as funções</option>
@@ -1907,13 +2797,18 @@ export function Admin() {
                   </select>
                   <select
                     value={userFilters.marketId}
-                    onChange={e => setUserFilters(prev => ({ ...prev, marketId: e.target.value }))}
+                    onChange={(e) =>
+                      setUserFilters((prev) => ({ ...prev, marketId: e.target.value }))
+                    }
                     className="w-full border border-gray-300 rounded-lg p-2 text-xs bg-white outline-none focus:border-[#1A4B9F]"
                   >
                     <option value="ALL">Todos os mercados</option>
                     <option value="NONE">Sem mercado / Rede toda</option>
-                    {markets.map(m => (
-                      <option key={m.id} value={m.id}>{m.name}{m.active ? '' : ' (desativado)'}</option>
+                    {markets.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                        {m.active ? '' : ' (desativado)'}
+                      </option>
                     ))}
                   </select>
                 </div>
@@ -1931,34 +2826,55 @@ export function Admin() {
                     </thead>
                     <tbody className="text-gray-700">
                       {filteredUsers.length === 0 && (
-                        <tr><td colSpan={5} className="py-6 text-center text-gray-400 text-sm">Nenhum usuário encontrado.</td></tr>
+                        <tr>
+                          <td colSpan={5} className="py-6 text-center text-gray-400 text-sm">
+                            Nenhum usuário encontrado.
+                          </td>
+                        </tr>
                       )}
                       {filteredUsers.map((u) => (
-                        <tr key={u.id} className={`border-b border-gray-50 transition-colors ${editingUserId === u.id ? 'bg-blue-50/70' : 'hover:bg-gray-50'}`}>
+                        <tr
+                          key={u.id}
+                          className={`border-b border-gray-50 transition-colors ${
+                            editingUserId === u.id ? 'bg-blue-50/70' : 'hover:bg-gray-50'
+                          }`}
+                        >
                           <td className="py-3 font-semibold text-gray-800 capitalize">{u.name}</td>
                           <td className="py-3 text-gray-500">{u.email}</td>
                           <td className="py-3">
-                            <span className={`text-[10px] font-bold px-2 py-1 rounded-md ${
-                              normalizeUserRole(u.role) === 'ADMIN' ? 'bg-purple-50 text-purple-700' :
-                              normalizeUserRole(u.role) === 'CASHIER' ? 'bg-blue-50 text-blue-700' :
-                              'bg-orange-50 text-orange-700'
-                            }`}>
+                            <span
+                              className={`text-[10px] font-bold px-2 py-1 rounded-md ${
+                                normalizeUserRole(u.role) === 'ADMIN'
+                                  ? 'bg-purple-50 text-purple-700'
+                                  : normalizeUserRole(u.role) === 'CASHIER'
+                                    ? 'bg-blue-50 text-blue-700'
+                                    : 'bg-orange-50 text-orange-700'
+                              }`}
+                            >
                               {getRoleLabel(u.role)}
                             </span>
                           </td>
                           <td className="py-3 text-gray-500 text-xs">
                             {normalizeUserRole(u.role) === 'CASHIER'
-                              ? (u.market?.name ?? <span className="text-red-500">Sem mercado</span>)
+                              ? u.market?.name ?? <span className="text-red-500">Sem mercado</span>
                               : normalizeUserRole(u.role) === 'DRIVER'
                                 ? 'Todos'
                                 : '-'}
                           </td>
                           <td className="py-3">
                             <div className="flex items-center justify-center gap-2">
-                              <button onClick={() => startEditUser(u)} className="text-gray-400 hover:text-[#1A4B9F] transition-colors" title="Editar usuário">
+                              <button
+                                onClick={() => startEditUser(u)}
+                                className="text-gray-400 hover:text-[#1A4B9F] transition-colors"
+                                title="Editar usuário"
+                              >
                                 <Pencil size={15} />
                               </button>
-                              <button onClick={() => handleDeleteUser(u.id)} className="text-red-400 hover:text-red-600 transition-colors" title="Excluir usuário">
+                              <button
+                                onClick={() => handleDeleteUser(u.id)}
+                                className="text-red-400 hover:text-red-600 transition-colors"
+                                title="Excluir usuário"
+                              >
                                 <Trash2 size={15} />
                               </button>
                             </div>
