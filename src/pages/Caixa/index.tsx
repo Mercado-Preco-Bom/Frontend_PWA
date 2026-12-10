@@ -21,6 +21,7 @@ import {
   ChevronDown,
   Store,
   AlertTriangle,
+  CalendarClock,
 } from "lucide-react";
 import { PaymentChips } from "../../components/ui/PaymentBadges";
 import { formatBRL, parseMoney } from "../../utils/money";
@@ -219,6 +220,53 @@ const formatOrderTime = (iso: string, nowMs: number) => {
   });
   if (isSameDay(iso, nowMs)) return time;
   return `${formatShortDate(iso)} · ${time}`;
+};
+
+const getDeliveryDayInfo = (iso: string, nowMs: number) => {
+  const date = new Date(iso);
+  const current = new Date(nowMs);
+  const startOfToday = new Date(
+    current.getFullYear(),
+    current.getMonth(),
+    current.getDate(),
+  ).getTime();
+  const startOfTarget = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+  ).getTime();
+  const diffDays = Math.round((startOfToday - startOfTarget) / 86400000);
+
+  const shortDate = formatShortDate(iso);
+  const time = date.toLocaleTimeString("pt-BR", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+  if (diffDays <= 0) {
+    return {
+      isPreviousDay: false,
+      isYesterday: false,
+      badgeLabel: null as string | null,
+      bannerLabel: null as string | null,
+    };
+  }
+
+  if (diffDays === 1) {
+    return {
+      isPreviousDay: true,
+      isYesterday: true,
+      badgeLabel: "DE ONTEM",
+      bannerLabel: `Entrega de ONTEM (${shortDate}) às ${time}`,
+    };
+  }
+
+  return {
+    isPreviousDay: true,
+    isYesterday: false,
+    badgeLabel: `DIA ${shortDate}`,
+    bannerLabel: `Entrega de ${shortDate} (há ${diffDays} dias) às ${time}`,
+  };
 };
 
 const formatClock = (iso?: string | null) =>
@@ -608,6 +656,8 @@ export function Caixa() {
   );
   const [showSuggestions, setShowSuggestions] = useState(false);
 
+  const isSavingOrderRef = useRef(false);
+
   const API_URL = import.meta.env.VITE_API_URL;
   const activeCityName =
     selectedCity === "Outra" ? customCity.trim() : selectedCity;
@@ -625,9 +675,10 @@ export function Caixa() {
     };
 
     const loadDeliveries = async () => {
+      if (isSavingOrderRef.current) return;
       try {
         const response = await axios.get(`${API_URL}/deliveries`);
-        if (active) {
+        if (active && !isSavingOrderRef.current) {
           setDeliveries(response.data);
           setIsOffline(false);
         }
@@ -875,6 +926,7 @@ export function Caixa() {
     if (!customerObj) return alert("Cliente não encontrado.");
 
     setLoading(true);
+    isSavingOrderRef.current = true;
 
     const methodMap: Record<string, string> = {
       Dinheiro: "CASH",
@@ -920,13 +972,21 @@ export function Caixa() {
       const created: Delivery = {
         ...optimisticDelivery,
         ...response.data,
+        status: response.data.status ?? optimisticDelivery.status,
+        createdAt: response.data.createdAt ?? optimisticDelivery.createdAt,
         customer: response.data.customer ?? customerObj,
         driver: response.data.driver ?? null,
         attempts: response.data.attempts ?? [],
       };
-      setDeliveries((prev) =>
-        prev.map((item) => (item.id === tempId ? created : item)),
-      );
+      setDeliveries((prev) => {
+        const withoutTemp = prev.filter((item) => item.id !== tempId);
+        const alreadyExists = withoutTemp.some(
+          (item) => item.id === created.id,
+        );
+        return alreadyExists
+          ? withoutTemp.map((item) => (item.id === created.id ? created : item))
+          : [created, ...withoutTemp];
+      });
     } catch (error) {
       setDeliveries((prev) => prev.filter((item) => item.id !== tempId));
       if (axios.isAxiosError(error) && !error.response) {
@@ -945,6 +1005,7 @@ export function Caixa() {
         alert("Erro ao registrar pedido.");
       }
     } finally {
+      isSavingOrderRef.current = false;
       setLoading(false);
     }
   };
@@ -1247,6 +1308,13 @@ export function Caixa() {
   ).length;
   const countCanceled = originFilteredDeliveries.filter(
     (d) => d.status === "CANCELED",
+  ).length;
+
+  const previousDayInTabCount = filteredDeliveries.filter(
+    (d) => getDeliveryDayInfo(d.createdAt, now).isPreviousDay,
+  ).length;
+  const yesterdayInTabCount = filteredDeliveries.filter(
+    (d) => getDeliveryDayInfo(d.createdAt, now).isYesterday,
   ).length;
 
   const driverStatuses = useMemo<DriverStatus[]>(() => {
@@ -1831,6 +1899,17 @@ export function Caixa() {
             </button>
           </div>
 
+          {activeTab === "IN_TRANSIT" && previousDayInTabCount > 0 && (
+            <div className="mb-3 flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-extrabold text-amber-900">
+              <CalendarClock size={16} className="shrink-0 text-amber-700" />
+              <span>
+                {yesterdayInTabCount === previousDayInTabCount
+                  ? `Atenção: ${yesterdayInTabCount} entrega${yesterdayInTabCount > 1 ? "s" : ""} em rota de ONTEM`
+                  : `Atenção: ${previousDayInTabCount} entrega${previousDayInTabCount > 1 ? "s" : ""} em rota de dias anteriores`}
+              </span>
+            </div>
+          )}
+
           <div className="flex-1 overflow-y-auto pr-2 space-y-3">
             {filteredDeliveries.length === 0 ? (
               <p className="text-center text-gray-400 text-sm mt-10">
@@ -1838,7 +1917,7 @@ export function Caixa() {
               </p>
             ) : (
               filteredDeliveries.map((delivery) => {
-                const isFromPreviousDay = !isSameDay(delivery.createdAt, now);
+                const dayInfo = getDeliveryDayInfo(delivery.createdAt, now);
                 const deliveryOrigin = getOrderOrigin(delivery.origin);
                 const postponeAttempts = [...(delivery.attempts ?? [])]
                   .filter((a) => a.action === "POSTPONED")
@@ -1891,9 +1970,24 @@ export function Caixa() {
                     className={`rounded-xl p-4 shadow-sm border ${
                       isPostponed
                         ? "bg-orange-50/40 border-orange-300"
-                        : "bg-white border-gray-200"
+                        : dayInfo.isPreviousDay &&
+                            delivery.status !== "CANCELED"
+                          ? "bg-amber-50/40 border-2 border-amber-400"
+                          : "bg-white border-gray-200"
                     }`}
                   >
+                    {dayInfo.isPreviousDay &&
+                      dayInfo.bannerLabel &&
+                      delivery.status !== "CANCELED" && (
+                        <div className="mb-3 flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-100 px-3 py-2 text-xs font-extrabold text-amber-900">
+                          <CalendarClock
+                            size={14}
+                            className="shrink-0 text-amber-800"
+                          />
+                          <span>{dayInfo.bannerLabel}</span>
+                        </div>
+                      )}
+
                     <div className="flex justify-between items-start mb-2">
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
@@ -2015,9 +2109,9 @@ export function Caixa() {
                           {tagText}
                         </span>
                       )}
-                      {isFromPreviousDay && (
-                        <span className="font-semibold bg-amber-100 text-amber-800 border border-amber-200 px-2 py-1 rounded-full text-[10px]">
-                          Dia {formatShortDate(delivery.createdAt)}
+                      {dayInfo.isPreviousDay && dayInfo.badgeLabel && (
+                        <span className="font-extrabold bg-amber-700 text-white px-2 py-1 rounded-full text-[10px] tracking-wide">
+                          {dayInfo.badgeLabel}
                         </span>
                       )}
                     </div>
