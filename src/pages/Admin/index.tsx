@@ -398,7 +398,6 @@ export function Admin() {
     const incoming = initialLocationState?.dashboardFilters;
     return incoming ? { ...defaultHistoryFilters(), ...incoming } : null;
   });
-  const [unassigned, setUnassigned] = useState<DashboardDelivery[]>([]);
   const [tripDriver, setTripDriver] = useState('ALL');
 
   const API_URL = import.meta.env.VITE_API_URL;
@@ -406,8 +405,12 @@ export function Admin() {
 
   useEffect(() => {
     let active = true;
+    let fetching = false;
 
     const loadDashboard = async () => {
+      if (fetching) return;
+      fetching = true;
+
       try {
         const params: Record<string, string> = { marketId: selectedMarket };
         if (effectiveOrigin !== 'ALL') {
@@ -431,89 +434,47 @@ export function Admin() {
       } catch (error) {
         console.error('Erro ao carregar dashboard:', error);
       } finally {
+        fetching = false;
         if (active) setLoading(false);
       }
     };
 
     void loadDashboard();
+
     const interval = setInterval(() => {
-      void loadDashboard();
-    }, 5000);
-    const clock = setInterval(() => setNow(Date.now()), 15000);
+      if (!document.hidden) void loadDashboard();
+    }, 12000);
+
+    const clock = setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, 15000);
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        setNow(Date.now());
+        void loadDashboard();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       active = false;
       clearInterval(interval);
       clearInterval(clock);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [API_URL, selectedMarket, dashboardFilters, effectiveOrigin]);
 
-  useEffect(() => {
-    let active = true;
-
-    const loadUnassigned = async () => {
-      try {
-        const params: Record<string, string> = { marketId: selectedMarket };
-        if (effectiveOrigin !== 'ALL') {
-          params.origin = effectiveOrigin;
-        }
-        const response = await axios.get(`${API_URL}/deliveries`, { params });
-        const list: DashboardDelivery[] = Array.isArray(response.data) ? response.data : [];
-
-        const startMs = dashboardFilters?.startDate
-          ? new Date(`${dashboardFilters.startDate}T00:00:00.000-03:00`).getTime()
-          : null;
-        const endMs = dashboardFilters?.endDate
-          ? new Date(`${dashboardFilters.endDate}T23:59:59.999-03:00`).getTime()
-          : null;
-        const filterSearch = dashboardFilters?.search.trim().toLowerCase() ?? '';
-
-        if (!active) return;
-        setUnassigned(
-          list
-            .filter((d) => {
-              if (d.driver) return false;
-              if (effectiveOrigin !== 'ALL' && getOrderOrigin(d.origin) !== effectiveOrigin) {
-                return false;
-              }
-              if (!dashboardFilters) {
-                return d.status !== 'DELIVERED' && d.status !== 'CANCELED';
-              }
-              if (dashboardFilters.driver !== 'ALL' && dashboardFilters.driver !== 'NONE') {
-                return false;
-              }
-              if (dashboardFilters.status !== 'ALL' && d.status !== dashboardFilters.status) {
-                return false;
-              }
-              const createdMs = new Date(d.createdAt).getTime();
-              if (startMs && createdMs < startMs) return false;
-              if (endMs && createdMs > endMs) return false;
-              if (filterSearch) {
-                const match =
-                  d.customer.name.toLowerCase().includes(filterSearch) ||
-                  (d.customer.neighborhood?.toLowerCase().includes(filterSearch) ?? false) ||
-                  (d.market?.name?.toLowerCase().includes(filterSearch) ?? false);
-                if (!match) return false;
-              }
-              return true;
-            })
-            .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()),
-        );
-      } catch (error) {
-        console.error('Erro ao buscar entregas sem motorista:', error);
+  const unassigned = (data?.history ?? [])
+    .filter((d) => {
+      if (d.driver) return false;
+      if (!dashboardFilters) {
+        return d.status !== 'DELIVERED' && d.status !== 'CANCELED';
       }
-    };
-
-    void loadUnassigned();
-    const interval = setInterval(() => {
-      void loadUnassigned();
-    }, 5000);
-
-    return () => {
-      active = false;
-      clearInterval(interval);
-    };
-  }, [API_URL, selectedMarket, dashboardFilters, effectiveOrigin]);
+      return true;
+    })
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
   const fetchMarkets = useCallback(async () => {
     try {

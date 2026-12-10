@@ -427,32 +427,58 @@ export function DeliveryDetail() {
     if (!id) return;
 
     let active = true;
+    let fetching = false;
+    let isTerminal = false;
 
     const loadDelivery = async () => {
+      if (fetching || isTerminal) return;
+      fetching = true;
+
       try {
         const response = await axios.get(`${API_URL}/deliveries/${id}`);
-        if (active) setDelivery(response.data);
+        if (active) {
+          setDelivery(response.data);
+          isTerminal =
+            response.data?.status === 'DELIVERED' || response.data?.status === 'CANCELED';
+        }
       } catch {
         try {
           const response = await axios.get(`${API_URL}/deliveries`);
           const list: DetailDelivery[] = Array.isArray(response.data) ? response.data : [];
-          if (active) setDelivery(list.find((d) => d.id === id) ?? null);
+          const found = list.find((d) => d.id === id) ?? null;
+          if (active) {
+            setDelivery(found);
+            isTerminal = found?.status === 'DELIVERED' || found?.status === 'CANCELED';
+          }
         } catch (error) {
           console.error(error);
         }
       } finally {
+        fetching = false;
         if (active) setLoading(false);
       }
     };
 
     void loadDelivery();
+
     const interval = setInterval(() => {
-      void loadDelivery();
-    }, 10000);
+      if (!document.hidden && !isTerminal) {
+        void loadDelivery();
+      }
+    }, 12000);
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden && !isTerminal) {
+        void loadDelivery();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       active = false;
       clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [API_URL, id]);
 
