@@ -20,6 +20,7 @@ import {
   Sprout,
   ChevronDown,
   Store,
+  AlertTriangle,
 } from 'lucide-react';
 import { PaymentChips } from '../../components/ui/PaymentBadges';
 import { formatBRL, parseMoney } from '../../utils/money';
@@ -77,6 +78,14 @@ interface User {
   role: string;
 }
 
+interface DeliveryAttempt {
+  id: string;
+  action: string;
+  reason: string;
+  createdAt: string;
+  driver?: { id: string; name: string } | null;
+}
+
 interface Delivery {
   id: string;
   boxCount: number;
@@ -93,6 +102,7 @@ interface Delivery {
   canceledAt?: string | null;
   cancelReason?: string | null;
   canceledBy?: { id: string; name: string; role?: string } | null;
+  attempts?: DeliveryAttempt[];
   customer: Customer;
   driver: User | null;
 }
@@ -101,6 +111,9 @@ const SHOW_FINISHED_TAB = false;
 
 const getOrderOrigin = (origin?: OrderOrigin): OrderOrigin =>
   origin === 'DELIVERY' ? 'DELIVERY' : 'STORE';
+
+const isWaitingAssignment = (delivery: Delivery) =>
+  delivery.status === 'PENDING' || delivery.status === 'POSTPONED';
 
 const normalizeSearch = (text: string) =>
   text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -795,7 +808,7 @@ export function Caixa() {
   };
 
   const handleChangeDriver = async (delivery: Delivery, newDriverId: string) => {
-    if ((delivery.driver?.id ?? '') === newDriverId) return;
+    if (delivery.status !== 'POSTPONED' && (delivery.driver?.id ?? '') === newDriverId) return;
     if (delivery.startedAt) {
       const ok = window.confirm(
         `Esta entrega já saiu com ${delivery.driver?.name.split(' ')[0] ?? 'o motorista'}. ` +
@@ -953,8 +966,19 @@ export function Caixa() {
       ? visibleDeliveries
       : visibleDeliveries.filter((d) => getOrderOrigin(d.origin) === originFilter);
 
-  const filteredDeliveries = originFilteredDeliveries.filter((d) => d.status === activeTab);
-  const countPending = originFilteredDeliveries.filter((d) => d.status === 'PENDING').length;
+  const filteredDeliveries = originFilteredDeliveries
+    .filter((d) => (activeTab === 'PENDING' ? isWaitingAssignment(d) : d.status === activeTab))
+    .sort((a, b) => {
+      if (activeTab === 'PENDING') {
+        const aPostponed = a.status === 'POSTPONED' ? 0 : 1;
+        const bPostponed = b.status === 'POSTPONED' ? 0 : 1;
+        if (aPostponed !== bPostponed) return aPostponed - bPostponed;
+      }
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+
+  const countPending = originFilteredDeliveries.filter(isWaitingAssignment).length;
+  const countPostponed = originFilteredDeliveries.filter((d) => d.status === 'POSTPONED').length;
   const countTransit = originFilteredDeliveries.filter((d) => d.status === 'IN_TRANSIT').length;
   const countCanceled = originFilteredDeliveries.filter((d) => d.status === 'CANCELED').length;
 
@@ -1398,13 +1422,18 @@ export function Caixa() {
           <div className="flex gap-2 mb-4 border-b border-gray-200">
             <button
               onClick={() => setActiveTab('PENDING')}
-              className={`flex-1 pb-3 text-xs font-semibold border-b-2 transition-colors ${
+              className={`flex-1 pb-3 text-xs font-semibold border-b-2 transition-colors flex items-center justify-center gap-1.5 ${
                 activeTab === 'PENDING'
                   ? 'border-[#1A4B9F] text-[#1A4B9F]'
                   : 'border-transparent text-gray-400 hover:text-gray-600'
               }`}
             >
-              Pendentes ({countPending})
+              <span>Pendentes ({countPending})</span>
+              {countPostponed > 0 && (
+                <span className="text-[10px] font-bold bg-orange-100 text-orange-800 px-1.5 py-0.5 rounded-full">
+                  {countPostponed} adiada{countPostponed > 1 ? 's' : ''}
+                </span>
+              )}
             </button>
             <button
               onClick={() => setActiveTab('IN_TRANSIT')}
@@ -1435,11 +1464,24 @@ export function Caixa() {
               filteredDeliveries.map((delivery) => {
                 const isFromPreviousDay = !isSameDay(delivery.createdAt, now);
                 const deliveryOrigin = getOrderOrigin(delivery.origin);
+                const postponeAttempts = [...(delivery.attempts ?? [])]
+                  .filter((a) => a.action === 'POSTPONED')
+                  .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+                const lastPostpone = postponeAttempts[0] ?? null;
+                const isPostponed = delivery.status === 'POSTPONED';
+                const wasPostponedBefore = postponeAttempts.length > 0;
+
                 let tagColorClass = '';
                 let tagText = '';
                 if (delivery.status === 'CANCELED') {
                   tagColorClass = 'bg-red-50 text-red-700 border border-red-200';
                   tagText = 'Cancelada';
+                } else if (isPostponed) {
+                  tagColorClass = 'bg-orange-100 text-orange-800 border border-orange-300';
+                  tagText =
+                    postponeAttempts.length > 1
+                      ? `Adiada (${postponeAttempts.length}ª tentativa)`
+                      : 'Adiada';
                 } else if (delivery.status === 'DELIVERED') {
                   tagColorClass = 'bg-[#008A2E] text-white';
                   tagText = `Entregue às ${new Date(delivery.finishedAt!).toLocaleTimeString([], {
@@ -1455,7 +1497,14 @@ export function Caixa() {
                 }
 
                 return (
-                  <div key={delivery.id} className="bg-white rounded-xl p-4 shadow-sm border border-gray-200">
+                  <div
+                    key={delivery.id}
+                    className={`rounded-xl p-4 shadow-sm border ${
+                      isPostponed
+                        ? 'bg-orange-50/40 border-orange-300'
+                        : 'bg-white border-gray-200'
+                    }`}
+                  >
                     <div className="flex justify-between items-start mb-2">
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
@@ -1477,6 +1526,11 @@ export function Caixa() {
                               </>
                             )}
                           </span>
+                          {!isPostponed && wasPostponedBefore && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-800 border border-orange-200">
+                              <AlertTriangle size={10} /> Reentrega
+                            </span>
+                          )}
                         </div>
                         <p className="text-gray-800 text-xs mt-1">
                           {formatStreet(delivery.customer)}
@@ -1498,6 +1552,23 @@ export function Caixa() {
                         </p>
                       </div>
                     </div>
+
+                    {isPostponed && lastPostpone && (
+                      <div className="bg-orange-50 border border-orange-200 rounded-lg p-2.5 my-2 space-y-0.5">
+                        <p className="text-xs text-orange-900 font-bold flex items-center gap-1.5">
+                          <AlertTriangle size={13} className="text-orange-600 flex-shrink-0" />
+                          <span>
+                            Adiada
+                            {lastPostpone.driver ? ` por ${lastPostpone.driver.name.split(' ')[0]}` : ''}
+                            {` às ${formatClock(lastPostpone.createdAt)}`}
+                          </span>
+                        </p>
+                        <p className="text-xs text-orange-800">
+                          <span className="font-semibold">Motivo:</span> {lastPostpone.reason}
+                        </p>
+                      </div>
+                    )}
+
                     {delivery.status === 'CANCELED' && (
                       <div className="bg-red-50 border border-red-100 rounded-lg p-2.5 my-2 space-y-0.5">
                         <p className="text-xs text-red-700 font-semibold">
@@ -1540,7 +1611,7 @@ export function Caixa() {
                       )}
                     </div>
 
-                    {activeTab === 'PENDING' && !delivery.driver && (
+                    {activeTab === 'PENDING' && (!delivery.driver || isPostponed) && (
                       <div className="mt-4 flex gap-2 flex-wrap">
                         {drivers.map((driver) => (
                           <button
@@ -1548,7 +1619,7 @@ export function Caixa() {
                             onClick={() => handleChangeDriver(delivery, driver.id)}
                             className="flex-1 text-white text-xs font-semibold py-2 px-2 rounded transition bg-[#1A4B9F] hover:bg-blue-800"
                           >
-                            Atribuir a {driver.name.split(' ')[0]}
+                            {isPostponed ? 'Reatribuir a' : 'Atribuir a'} {driver.name.split(' ')[0]}
                           </button>
                         ))}
                       </div>
