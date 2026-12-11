@@ -22,6 +22,7 @@ import {
   Store,
   AlertTriangle,
   CalendarClock,
+  Car,
 } from "lucide-react";
 import { PaymentChips } from "../../components/ui/PaymentBadges";
 import { formatBRL, parseMoney } from "../../utils/money";
@@ -112,6 +113,13 @@ interface User {
   role: string;
 }
 
+interface Vehicle {
+  id: string;
+  name: string;
+  plate: string;
+  active?: boolean;
+}
+
 interface DeliveryAttempt {
   id: string;
   action: string;
@@ -139,6 +147,7 @@ interface Delivery {
   attempts?: DeliveryAttempt[];
   customer: Customer;
   driver: User | null;
+  vehicle?: Vehicle | null;
 }
 
 const SHOW_FINISHED_TAB = false;
@@ -298,6 +307,8 @@ const formatDestination = (c: Customer) =>
     .filter(Boolean)
     .join(" — ") || (c.isRural ? "Sítio / zona rural" : "");
 
+const formatVehicleOption = (v: Vehicle) => `${v.name} · ${v.plate}`;
+
 const METHOD_LABEL: Record<string, string> = {
   CASH: "Dinheiro",
   CREDIT_CARD: "Cartão",
@@ -325,6 +336,7 @@ interface DriverStatus {
   state: DriverState;
   departedAt: string | null;
   freeSince: string | null;
+  currentVehicle: Vehicle | null;
   stops: DriverStop[];
   onRouteCount: number;
   queuedCount: number;
@@ -596,6 +608,11 @@ function CustomerSearchSelect({
 export function Caixa() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [drivers, setDrivers] = useState<User[]>([]);
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [selectedVehiclesByDelivery, setSelectedVehiclesByDelivery] = useState<
+    Record<string, string>
+  >({});
+
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
   const [origin, setOrigin] = useState<OrderOrigin>("STORE");
   const [volume, setVolume] = useState(1);
@@ -628,6 +645,7 @@ export function Caixa() {
     changeFor: "",
     description: "",
     driverId: "",
+    vehicleId: "",
   });
   const [canceling, setCanceling] = useState<Delivery | null>(null);
   const [selectedCancelPreset, setSelectedCancelPreset] = useState("");
@@ -698,6 +716,19 @@ export function Caixa() {
       }
     };
 
+    const loadVehicles = async () => {
+      try {
+        const response = await axios.get(`${API_URL}/vehicles`, {
+          params: { active: "true" },
+        });
+        if (active) {
+          setVehicles(Array.isArray(response.data) ? response.data : []);
+        }
+      } catch (error) {
+        console.error("Erro ao buscar veículos:", error);
+      }
+    };
+
     const syncOffline = async () => {
       const pending = JSON.parse(
         localStorage.getItem("@PrecoBom:offline_deliveries") || "[]",
@@ -722,6 +753,7 @@ export function Caixa() {
     void loadCustomers();
     void loadDeliveries();
     void loadDrivers();
+    void loadVehicles();
 
     const interval = setInterval(() => {
       if (!document.hidden) void loadDeliveries();
@@ -732,11 +764,15 @@ export function Caixa() {
     }, 10000);
 
     const handleVisibilityChange = () => {
-      if (!document.hidden) void loadDeliveries();
+      if (!document.hidden) {
+        void loadDeliveries();
+        void loadVehicles();
+      }
     };
     const handleOnline = () => {
       setIsOffline(false);
       void syncOffline();
+      void loadVehicles();
     };
     const handleOffline = () => setIsOffline(true);
 
@@ -960,6 +996,7 @@ export function Caixa() {
       finishedAt: null,
       customer: customerObj,
       driver: null,
+      vehicle: null,
       attempts: [],
     };
 
@@ -976,6 +1013,7 @@ export function Caixa() {
         createdAt: response.data.createdAt ?? optimisticDelivery.createdAt,
         customer: response.data.customer ?? customerObj,
         driver: response.data.driver ?? null,
+        vehicle: response.data.vehicle ?? null,
         attempts: response.data.attempts ?? [],
       };
       setDeliveries((prev) => {
@@ -1010,16 +1048,41 @@ export function Caixa() {
     }
   };
 
+  const handleSelectDraftVehicle = (deliveryId: string, vehicleId: string) => {
+    setSelectedVehiclesByDelivery((prev) => ({
+      ...prev,
+      [deliveryId]: vehicleId,
+    }));
+  };
+
   const handleChangeDriver = async (
     delivery: Delivery,
     newDriverId: string,
+    explicitVehicleId?: string,
   ) => {
     if (delivery.id.startsWith("temp-")) return;
-    if (
-      delivery.status !== "POSTPONED" &&
-      (delivery.driver?.id ?? "") === newDriverId
-    )
+    const isPostponed = delivery.status === "POSTPONED";
+
+    if (!isPostponed && (delivery.driver?.id ?? "") === newDriverId) return;
+
+    const resolvedVehicleId = !newDriverId
+      ? null
+      : isPostponed
+        ? explicitVehicleId || selectedVehiclesByDelivery[delivery.id] || ""
+        : explicitVehicleId ||
+          delivery.vehicle?.id ||
+          selectedVehiclesByDelivery[delivery.id] ||
+          "";
+
+    if (newDriverId && !resolvedVehicleId) {
+      alert(
+        isPostponed
+          ? "Selecione o veículo novamente antes de reatribuir a entrega adiada."
+          : "Selecione um veículo antes de atribuir o motorista.",
+      );
       return;
+    }
+
     if (delivery.startedAt) {
       const ok = window.confirm(
         `Esta entrega já saiu com ${delivery.driver?.name.split(" ")[0] ?? "o motorista"}. ` +
@@ -1029,6 +1092,10 @@ export function Caixa() {
     }
 
     const nextDriver = drivers.find((d) => d.id === newDriverId) ?? null;
+    const nextVehicle = resolvedVehicleId
+      ? (vehicles.find((v) => v.id === resolvedVehicleId) ??
+        (delivery.vehicle?.id === resolvedVehicleId ? delivery.vehicle : null))
+      : null;
     const previousDeliveries = deliveries;
 
     setDeliveries((prev) =>
@@ -1037,6 +1104,7 @@ export function Caixa() {
           ? {
               ...item,
               driver: nextDriver,
+              vehicle: newDriverId ? nextVehicle : null,
               status: newDriverId ? "IN_TRANSIT" : "PENDING",
               startedAt: null,
             }
@@ -1047,6 +1115,56 @@ export function Caixa() {
     try {
       const response = await axios.put(`${API_URL}/deliveries/${delivery.id}`, {
         driverId: newDriverId || null,
+        vehicleId: newDriverId ? resolvedVehicleId : null,
+      });
+      setDeliveries((prev) =>
+        prev.map((item) => (item.id === delivery.id ? response.data : item)),
+      );
+      setSelectedVehiclesByDelivery((prev) => {
+        if (!(delivery.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[delivery.id];
+        return next;
+      });
+    } catch (error) {
+      setDeliveries(previousDeliveries);
+      const msg = axios.isAxiosError<{ error?: string }>(error)
+        ? error.response?.data?.error
+        : undefined;
+      alert(msg || "Erro ao atribuir motorista e veículo.");
+    }
+  };
+
+  const handleChangeVehicle = async (
+    delivery: Delivery,
+    newVehicleId: string,
+  ) => {
+    if (delivery.id.startsWith("temp-")) return;
+
+    if (!delivery.driver || delivery.status === "POSTPONED") {
+      handleSelectDraftVehicle(delivery.id, newVehicleId);
+      return;
+    }
+
+    if (!newVehicleId) {
+      alert("Uma entrega atribuída precisa ter um veículo selecionado.");
+      return;
+    }
+
+    if ((delivery.vehicle?.id ?? "") === newVehicleId) return;
+
+    const nextVehicle = vehicles.find((v) => v.id === newVehicleId) ?? null;
+    const previousDeliveries = deliveries;
+
+    setDeliveries((prev) =>
+      prev.map((item) =>
+        item.id === delivery.id ? { ...item, vehicle: nextVehicle } : item,
+      ),
+    );
+
+    try {
+      const response = await axios.put(`${API_URL}/deliveries/${delivery.id}`, {
+        vehicleId: newVehicleId,
       });
       setDeliveries((prev) =>
         prev.map((item) => (item.id === delivery.id ? response.data : item)),
@@ -1056,12 +1174,13 @@ export function Caixa() {
       const msg = axios.isAxiosError<{ error?: string }>(error)
         ? error.response?.data?.error
         : undefined;
-      alert(msg || "Erro ao trocar o motorista.");
+      alert(msg || "Erro ao trocar o veículo.");
     }
   };
 
   const openEdit = (d: Delivery) => {
     if (d.id.startsWith("temp-")) return;
+    const isPostponed = d.status === "POSTPONED";
     setEditing(d);
     setEditForm({
       customerId: d.customer.id,
@@ -1075,7 +1194,10 @@ export function Caixa() {
           : "",
       changeFor: d.changeFor ? String(d.changeFor).replace(".", ",") : "",
       description: d.description ?? "",
-      driverId: d.driver?.id ?? "",
+      driverId: isPostponed ? "" : (d.driver?.id ?? ""),
+      vehicleId: isPostponed
+        ? (selectedVehiclesByDelivery[d.id] ?? "")
+        : (d.vehicle?.id ?? ""),
     });
   };
 
@@ -1083,6 +1205,10 @@ export function Caixa() {
     e.preventDefault();
     if (!editing) return;
     if (!editForm.customerId) return alert("Por favor, selecione um cliente.");
+
+    if (editForm.driverId && !editForm.vehicleId) {
+      return alert("Selecione um veículo para atribuir a entrega.");
+    }
 
     const amountValue = parseMoney(editForm.amount);
     const changeValue = parseMoney(editForm.changeFor);
@@ -1115,7 +1241,13 @@ export function Caixa() {
     const nextCustomer =
       customers.find((c) => c.id === editForm.customerId) ?? editing.customer;
     const nextDriver = drivers.find((d) => d.id === editForm.driverId) ?? null;
-    const driverChanged = (editing.driver?.id ?? "") !== editForm.driverId;
+    const nextVehicle = editForm.driverId
+      ? (vehicles.find((v) => v.id === editForm.vehicleId) ??
+        (editing.vehicle?.id === editForm.vehicleId ? editing.vehicle : null))
+      : null;
+    const driverChanged =
+      (editing.driver?.id ?? "") !== editForm.driverId ||
+      (editing.status === "POSTPONED" && Boolean(editForm.driverId));
     const previousDeliveries = deliveries;
 
     const payload = {
@@ -1128,6 +1260,7 @@ export function Caixa() {
       changeFor: cash && changeValue !== null ? changeValue : null,
       description: editForm.description.trim() || null,
       driverId: editForm.driverId || null,
+      vehicleId: editForm.driverId ? editForm.vehicleId : null,
     };
 
     setSavingEdit(true);
@@ -1146,6 +1279,7 @@ export function Caixa() {
               changeFor: payload.changeFor,
               description: payload.description,
               driver: nextDriver,
+              vehicle: nextVehicle,
               ...(driverChanged
                 ? {
                     status: payload.driverId ? "IN_TRANSIT" : "PENDING",
@@ -1165,6 +1299,12 @@ export function Caixa() {
       setDeliveries((prev) =>
         prev.map((item) => (item.id === targetId ? response.data : item)),
       );
+      setSelectedVehiclesByDelivery((prev) => {
+        if (!(targetId in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
     } catch (error) {
       setDeliveries(previousDeliveries);
       const msg = axios.isAxiosError<{ error?: string }>(error)
@@ -1361,6 +1501,7 @@ export function Caixa() {
         departedAt: onRoute[0]?.startedAt ?? null,
         freeSince:
           state === "AVAILABLE" ? (lastFinished?.finishedAt ?? null) : null,
+        currentVehicle: onRoute[0]?.vehicle ?? queued[0]?.vehicle ?? null,
         stops: [
           ...onRoute.map((d) => toStop(d, true)),
           ...queued.map((d) => toStop(d, false)),
@@ -1370,6 +1511,10 @@ export function Caixa() {
       };
     });
   }, [drivers, deliveries, todayKey]);
+
+  const editHasInactiveVehicle =
+    Boolean(editing?.vehicle) &&
+    !vehicles.some((v) => v.id === editing?.vehicle?.id);
 
   return (
     <>
@@ -1721,6 +1866,7 @@ export function Caixa() {
                     state,
                     departedAt,
                     freeSince,
+                    currentVehicle,
                     stops,
                     queuedCount,
                   }) => {
@@ -1760,6 +1906,13 @@ export function Caixa() {
                             {badge.label}
                           </span>
                         </div>
+
+                        {currentVehicle && (
+                          <p className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                            <Car size={10} />{" "}
+                            {formatVehicleOption(currentVehicle)}
+                          </p>
+                        )}
 
                         <p className="text-[11px] text-gray-600 mt-2">
                           {state === "ON_ROUTE" && departedAt && (
@@ -1930,6 +2083,13 @@ export function Caixa() {
                 const isPostponed = delivery.status === "POSTPONED";
                 const wasPostponedBefore = postponeAttempts.length > 0;
                 const isTemp = delivery.id.startsWith("temp-");
+                const draftVehicleId =
+                  selectedVehiclesByDelivery[delivery.id] ?? "";
+                const needsAssignment =
+                  activeTab === "PENDING" && (!delivery.driver || isPostponed);
+                const cardHasInactiveVehicle =
+                  Boolean(delivery.vehicle) &&
+                  !vehicles.some((v) => v.id === delivery.vehicle?.id);
 
                 let tagColorClass = "";
                 let tagText = "";
@@ -2102,6 +2262,12 @@ export function Caixa() {
                           Mot. {delivery.driver.name.split(" ")[0]}
                         </span>
                       )}
+                      {delivery.vehicle && (
+                        <span className="inline-flex items-center gap-1 font-bold bg-slate-100 text-slate-700 border border-slate-200 px-2 py-1 rounded-full text-[10px]">
+                          <Car size={11} />{" "}
+                          {formatVehicleOption(delivery.vehicle)}
+                        </span>
+                      )}
                       {tagText && (
                         <span
                           className={`font-medium px-2 py-1 rounded-full text-[10px] ${tagColorClass}`}
@@ -2116,24 +2282,76 @@ export function Caixa() {
                       )}
                     </div>
 
-                    {activeTab === "PENDING" &&
-                      (!delivery.driver || isPostponed) && (
-                        <div className="mt-4 flex gap-2 flex-wrap">
+                    {needsAssignment && (
+                      <div className="mt-4 space-y-2.5 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                        <div>
+                          <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 mb-1.5">
+                            <Car size={13} className="text-slate-600" />
+                            <span>
+                              {isPostponed
+                                ? "Selecione o veículo novamente para reatribuir *"
+                                : "Selecione o veículo da entrega *"}
+                            </span>
+                          </label>
+                          {vehicles.length === 0 ? (
+                            <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-md px-2.5 py-2">
+                              Nenhum veículo ativo cadastrado. Cadastre no
+                              painel Admin.
+                            </p>
+                          ) : (
+                            <select
+                              disabled={isTemp}
+                              value={draftVehicleId}
+                              onChange={(e) =>
+                                handleSelectDraftVehicle(
+                                  delivery.id,
+                                  e.target.value,
+                                )
+                              }
+                              className={`w-full text-xs font-semibold rounded-md px-2.5 py-2 bg-white border outline-none transition-colors disabled:opacity-50 ${
+                                draftVehicleId
+                                  ? "border-slate-400 text-gray-800 focus:border-[#1A4B9F]"
+                                  : "border-amber-400 text-gray-700 focus:border-[#1A4B9F]"
+                              }`}
+                            >
+                              <option value="">
+                                Selecione um veículo...
+                              </option>
+                              {vehicles.map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  {formatVehicleOption(v)}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+
+                        <div className="flex gap-2 flex-wrap">
                           {drivers.map((driver) => (
                             <button
                               key={driver.id}
-                              disabled={isTemp}
+                              type="button"
+                              disabled={isTemp || vehicles.length === 0}
                               onClick={() =>
-                                handleChangeDriver(delivery, driver.id)
+                                handleChangeDriver(
+                                  delivery,
+                                  driver.id,
+                                  draftVehicleId,
+                                )
                               }
-                              className="flex-1 text-white text-xs font-semibold py-2 px-2 rounded transition bg-[#1A4B9F] hover:bg-blue-800 disabled:opacity-50"
+                              className={`flex-1 text-white text-xs font-semibold py-2 px-2 rounded transition disabled:opacity-50 ${
+                                draftVehicleId
+                                  ? "bg-[#1A4B9F] hover:bg-blue-800"
+                                  : "bg-[#1A4B9F]/70 hover:bg-[#1A4B9F]"
+                              }`}
                             >
                               {isPostponed ? "Reatribuir a" : "Atribuir a"}{" "}
                               {driver.name.split(" ")[0]}
                             </button>
                           ))}
                         </div>
-                      )}
+                      </div>
+                    )}
 
                     {delivery.status !== "CANCELED" && (
                       <div className="mt-3 pt-3 border-t border-gray-100 flex items-center gap-2 flex-wrap">
@@ -2145,22 +2363,52 @@ export function Caixa() {
                         >
                           <Pencil size={12} /> Editar
                         </button>
-                        <select
-                          disabled={isTemp}
-                          value={delivery.driver?.id ?? ""}
-                          onChange={(e) =>
-                            handleChangeDriver(delivery, e.target.value)
-                          }
-                          title="Trocar motorista"
-                          className="text-[11px] font-semibold text-gray-700 border border-gray-300 rounded-md px-2 py-1.5 bg-white outline-none focus:border-[#1A4B9F] disabled:opacity-50"
-                        >
-                          <option value="">Sem motorista</option>
-                          {drivers.map((driver) => (
-                            <option key={driver.id} value={driver.id}>
-                              Motorista: {driver.name.split(" ")[0]}
-                            </option>
-                          ))}
-                        </select>
+                        {!needsAssignment && (
+                          <>
+                            <select
+                              disabled={isTemp}
+                              value={delivery.driver?.id ?? ""}
+                              onChange={(e) =>
+                                handleChangeDriver(delivery, e.target.value)
+                              }
+                              title="Trocar motorista"
+                              className="text-[11px] font-semibold text-gray-700 border border-gray-300 rounded-md px-2 py-1.5 bg-white outline-none focus:border-[#1A4B9F] disabled:opacity-50"
+                            >
+                              <option value="">Sem motorista</option>
+                              {drivers.map((driver) => (
+                                <option key={driver.id} value={driver.id}>
+                                  Motorista: {driver.name.split(" ")[0]}
+                                </option>
+                              ))}
+                            </select>
+                            {delivery.driver && (
+                              <select
+                                disabled={isTemp}
+                                value={delivery.vehicle?.id ?? ""}
+                                onChange={(e) =>
+                                  handleChangeVehicle(delivery, e.target.value)
+                                }
+                                title="Trocar veículo"
+                                className="text-[11px] font-semibold text-gray-700 border border-gray-300 rounded-md px-2 py-1.5 bg-white outline-none focus:border-[#1A4B9F] disabled:opacity-50"
+                              >
+                                {!delivery.vehicle && (
+                                  <option value="">Sem veículo</option>
+                                )}
+                                {cardHasInactiveVehicle && delivery.vehicle && (
+                                  <option value={delivery.vehicle.id} disabled>
+                                    {formatVehicleOption(delivery.vehicle)}{" "}
+                                    (desativado)
+                                  </option>
+                                )}
+                                {vehicles.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    Veículo: {formatVehicleOption(v)}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </>
+                        )}
                         <button
                           type="button"
                           disabled={isTemp}
@@ -2271,9 +2519,14 @@ export function Caixa() {
                   </label>
                   <select
                     value={editForm.driverId}
-                    onChange={(e) =>
-                      setEditForm({ ...editForm, driverId: e.target.value })
-                    }
+                    onChange={(e) => {
+                      const nextDriverId = e.target.value;
+                      setEditForm((prev) => ({
+                        ...prev,
+                        driverId: nextDriverId,
+                        vehicleId: nextDriverId ? prev.vehicleId : "",
+                      }));
+                    }}
                     className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-sm"
                   >
                     <option value="">Sem motorista</option>
@@ -2284,6 +2537,42 @@ export function Caixa() {
                     ))}
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 mb-1">
+                  {editForm.driverId
+                    ? "Veículo *"
+                    : "Veículo (selecione um motorista primeiro)"}
+                </label>
+                <select
+                  required={Boolean(editForm.driverId)}
+                  disabled={!editForm.driverId}
+                  value={editForm.vehicleId}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({
+                      ...prev,
+                      vehicleId: e.target.value,
+                    }))
+                  }
+                  className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-sm disabled:bg-gray-100 disabled:text-gray-400"
+                >
+                  <option value="">
+                    {editForm.driverId
+                      ? "Selecione o veículo..."
+                      : "Sem veículo"}
+                  </option>
+                  {editHasInactiveVehicle && editing.vehicle && (
+                    <option value={editing.vehicle.id} disabled>
+                      {formatVehicleOption(editing.vehicle)} (desativado)
+                    </option>
+                  )}
+                  {vehicles.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {formatVehicleOption(v)}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
