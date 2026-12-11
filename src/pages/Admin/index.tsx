@@ -28,6 +28,7 @@ import {
   Sprout,
   Truck,
   RefreshCw,
+  Car,
 } from 'lucide-react';
 import { DeliveryMap } from '../../components/ui/DeliveryMap';
 import { PaymentChips } from '../../components/ui/PaymentBadges';
@@ -36,6 +37,18 @@ import { MarketBadge } from '../../components/ui/MarketBadge';
 import { getRoleLabel } from '../../utils/auth';
 
 export type OrderOrigin = 'STORE' | 'DELIVERY';
+
+export interface DeliveryVehicle {
+  id: string;
+  name: string;
+  plate: string;
+}
+
+export interface AdminVehicle extends DeliveryVehicle {
+  active: boolean;
+  createdAt?: string;
+  _count?: { deliveries: number };
+}
 
 export interface DashboardDeliveryAttempt {
   id: string;
@@ -58,8 +71,10 @@ export interface DashboardDelivery {
   endLatitude: number | null;
   endLongitude: number | null;
   driverId: string | null;
+  vehicleId?: string | null;
   customer: { name: string; neighborhood: string; street?: string; number?: string };
   driver: { id: string; name: string } | null;
+  vehicle?: DeliveryVehicle | null;
   attempts?: DashboardDeliveryAttempt[];
   isPaid?: boolean;
   amount?: number | null;
@@ -159,6 +174,11 @@ interface MarketForm {
   radiusMeters: string;
 }
 
+interface VehicleForm {
+  name: string;
+  plate: string;
+}
+
 interface CustomerEditForm {
   name: string;
   phone: string;
@@ -176,6 +196,11 @@ const emptyMarketForm = (): MarketForm => ({
   latitude: '',
   longitude: '',
   radiusMeters: '50',
+});
+
+const emptyVehicleForm = (): VehicleForm => ({
+  name: '',
+  plate: '',
 });
 
 const emptyUserForm = () => ({ name: '', email: '', password: '', role: 'MOTORISTA', marketId: '' });
@@ -341,6 +366,15 @@ function OriginBadge({ origin }: { origin?: OrderOrigin }) {
   );
 }
 
+function VehicleBadge({ vehicle }: { vehicle?: DeliveryVehicle | null }) {
+  if (!vehicle) return null;
+  return (
+    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+      <Car size={10} /> {vehicle.name} · {vehicle.plate}
+    </span>
+  );
+}
+
 interface AdminLocationState {
   openHistory?: boolean;
   filters?: HistoryFilters;
@@ -361,6 +395,14 @@ export function Admin() {
   const [showUserModal, setShowUserModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(() => Boolean(initialLocationState?.openHistory));
   const [showCustomerModal, setShowCustomerModal] = useState(false);
+
+  const [vehicles, setVehicles] = useState<AdminVehicle[]>([]);
+  const [showVehicleModal, setShowVehicleModal] = useState(false);
+  const [vehicleForm, setVehicleForm] = useState<VehicleForm>(emptyVehicleForm());
+  const [editingVehicleId, setEditingVehicleId] = useState<string | null>(null);
+  const [loadingVehicle, setLoadingVehicle] = useState(false);
+  const [loadingVehiclesList, setLoadingVehiclesList] = useState(false);
+  const [vehicleSearch, setVehicleSearch] = useState('');
 
   const [usersList, setUsersList] = useState<AdminUser[]>([]);
   const [newUser, setNewUser] = useState(emptyUserForm());
@@ -629,6 +671,104 @@ export function Admin() {
       await fetchMarkets();
     } catch (error) {
       alert(getErrorMessage(error, 'Erro ao excluir o mercado.'));
+    }
+  };
+
+  const fetchVehicles = useCallback(async () => {
+    setLoadingVehiclesList(true);
+    try {
+      const response = await axios.get(`${API_URL}/vehicles`);
+      setVehicles(Array.isArray(response.data) ? response.data : []);
+    } catch (error) {
+      console.error('Erro ao buscar veículos:', error);
+    } finally {
+      setLoadingVehiclesList(false);
+    }
+  }, [API_URL]);
+
+  const openVehicleModal = () => {
+    setEditingVehicleId(null);
+    setVehicleForm(emptyVehicleForm());
+    setVehicleSearch('');
+    setShowVehicleModal(true);
+    void fetchVehicles();
+  };
+
+  const startEditVehicle = (v: AdminVehicle) => {
+    setEditingVehicleId(v.id);
+    setVehicleForm({
+      name: v.name,
+      plate: v.plate,
+    });
+  };
+
+  const cancelEditVehicle = () => {
+    setEditingVehicleId(null);
+    setVehicleForm(emptyVehicleForm());
+  };
+
+  const handleSaveVehicle = async (e: FormEvent) => {
+    e.preventDefault();
+    const name = vehicleForm.name.trim();
+    const plate = vehicleForm.plate.trim().toUpperCase().replace(/\s+/g, '');
+
+    if (!name) {
+      alert('Informe o modelo/nome do veículo.');
+      return;
+    }
+    if (plate.length < 7) {
+      alert('Informe uma placa válida.');
+      return;
+    }
+
+    setLoadingVehicle(true);
+    try {
+      const payload = { name, plate };
+      if (editingVehicleId) {
+        await axios.put(`${API_URL}/vehicles/${editingVehicleId}`, payload);
+      } else {
+        await axios.post(`${API_URL}/vehicles`, payload);
+      }
+      cancelEditVehicle();
+      await fetchVehicles();
+    } catch (error) {
+      alert(getErrorMessage(error, 'Erro ao salvar o veículo.'));
+    } finally {
+      setLoadingVehicle(false);
+    }
+  };
+
+  const handleToggleVehicle = async (v: AdminVehicle) => {
+    if (
+      v.active &&
+      !window.confirm(
+        `Desativar "${v.name} (${v.plate})"? Ele não aparecerá mais para seleção no caixa.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await axios.put(`${API_URL}/vehicles/${v.id}`, { active: !v.active });
+      await fetchVehicles();
+    } catch (error) {
+      alert(getErrorMessage(error, 'Erro ao atualizar o veículo.'));
+    }
+  };
+
+  const handleDeleteVehicle = async (v: AdminVehicle) => {
+    if (
+      !window.confirm(
+        `Excluir o veículo "${v.name} (${v.plate})"? Esta ação não pode ser desfeita.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await axios.delete(`${API_URL}/vehicles/${v.id}`);
+      if (editingVehicleId === v.id) cancelEditVehicle();
+      await fetchVehicles();
+    } catch (error) {
+      alert(getErrorMessage(error, 'Erro ao excluir o veículo.'));
     }
   };
 
@@ -1097,6 +1237,8 @@ export function Admin() {
     const matchesSearch =
       h.customer.name.toLowerCase().includes(searchTerm) ||
       (h.driver?.name.toLowerCase().includes(searchTerm) ?? false) ||
+      (h.vehicle?.name.toLowerCase().includes(searchTerm) ?? false) ||
+      (h.vehicle?.plate.toLowerCase().includes(searchTerm) ?? false) ||
       (h.customer.neighborhood?.toLowerCase().includes(searchTerm) ?? false) ||
       (h.market?.name?.toLowerCase().includes(searchTerm) ?? false);
     const matchesDriver =
@@ -1105,6 +1247,15 @@ export function Admin() {
     const matchesStatus = filters.status === 'ALL' || h.status === filters.status;
     const matchesOrigin = filters.origin === 'ALL' || getOrderOrigin(h.origin) === filters.origin;
     return matchesSearch && matchesDriver && matchesStatus && matchesOrigin;
+  });
+
+  const vehicleSearchTerm = vehicleSearch.trim().toLowerCase();
+  const filteredVehicles = vehicles.filter((v) => {
+    if (!vehicleSearchTerm) return true;
+    return (
+      v.name.toLowerCase().includes(vehicleSearchTerm) ||
+      v.plate.toLowerCase().includes(vehicleSearchTerm)
+    );
   });
 
   const userSearchTerm = userFilters.search.trim().toLowerCase();
@@ -1221,6 +1372,12 @@ export function Admin() {
             className="flex items-center gap-2 bg-indigo-600 text-white px-4 py-1.5 rounded-full text-xs font-semibold shadow-sm hover:bg-indigo-700 transition-colors"
           >
             <Store size={14} /> Mercados
+          </button>
+          <button
+            onClick={openVehicleModal}
+            className="flex items-center gap-2 bg-slate-700 text-white px-4 py-1.5 rounded-full text-xs font-semibold shadow-sm hover:bg-slate-800 transition-colors"
+          >
+            <Car size={14} /> Veículos
           </button>
           <button
             onClick={openCustomerModal}
@@ -1433,6 +1590,11 @@ export function Admin() {
                         ` (${driver.currentDelivery.market.name})`}
                       {(driver.queuedCount ?? 0) > 0 && ` · +${driver.queuedCount} aguardando`}
                     </p>
+                    {driver.currentDelivery.vehicle && (
+                      <div className="mt-1.5">
+                        <VehicleBadge vehicle={driver.currentDelivery.vehicle} />
+                      </div>
+                    )}
                   </>
                 ) : driver.status === 'VOLTANDO' ? (
                   <div className="text-[#1A4B9F] text-xs font-semibold mb-1">
@@ -1508,6 +1670,7 @@ export function Admin() {
                       {d.customer.name}
                       <OriginBadge origin={d.origin} />
                       {showMarketTags && <MarketBadge name={d.market?.name} />}
+                      <VehicleBadge vehicle={d.vehicle} />
                       {summary.postponeCount > 0 && (
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 border border-orange-200">
                           <AlertTriangle size={10} /> {summary.postponeCount} tentativa(s) adiada(s)
@@ -1712,6 +1875,7 @@ export function Admin() {
                                   </span>
                                   <OriginBadge origin={entrega.origin} />
                                   {showMarketTags && <MarketBadge name={entrega.market?.name} />}
+                                  <VehicleBadge vehicle={entrega.vehicle} />
                                   {summary.postponeCount > 0 && (
                                     <span className="inline-flex items-center gap-1 font-semibold bg-orange-50 text-orange-800 border border-orange-200 px-1.5 py-0.5 rounded-full text-[10px]">
                                       <AlertTriangle size={10} /> {summary.postponeCount} tentativa(s)
@@ -1774,7 +1938,7 @@ export function Admin() {
 
       {showHistoryModal && (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-5xl overflow-hidden flex flex-col h-[85vh]">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-6xl overflow-hidden flex flex-col h-[85vh]">
             <div className="bg-[#1A4B9F] text-white p-4 flex justify-between items-center shrink-0">
               <h3 className="font-bold flex items-center gap-2">
                 <Calendar size={18} /> Histórico de Entregas
@@ -1876,7 +2040,7 @@ export function Admin() {
                 <Search size={16} className="absolute left-3 top-2.5 text-gray-400" />
                 <input
                   type="text"
-                  placeholder="Buscar por cliente, motorista ou bairro nos resultados abaixo..."
+                  placeholder="Buscar por cliente, motorista, veículo, placa ou bairro nos resultados abaixo..."
                   value={filters.search}
                   onChange={(e) => updateFilter('search', e.target.value)}
                   className="w-full border border-gray-300 rounded-lg p-2 pl-9 text-sm outline-none focus:border-[#1A4B9F]"
@@ -1894,6 +2058,7 @@ export function Admin() {
                     {showMarketTags && <th className="p-4 font-medium">Mercado</th>}
                     <th className="p-4 font-medium">Local</th>
                     <th className="p-4 font-medium">Motorista</th>
+                    <th className="p-4 font-medium">Veículo</th>
                     <th className="p-4 font-medium">Pagamento</th>
                     <th className="p-4 font-medium">Status</th>
                     <th className="p-4 font-medium"></th>
@@ -1903,7 +2068,7 @@ export function Admin() {
                   {filteredHistory.length === 0 && (
                     <tr>
                       <td
-                        colSpan={showMarketTags ? 9 : 8}
+                        colSpan={showMarketTags ? 10 : 9}
                         className="p-8 text-center text-gray-400 text-sm"
                       >
                         Nenhuma entrega encontrada para este período.
@@ -1953,6 +2118,13 @@ export function Admin() {
                         )}
                         <td className="p-4 text-gray-500">{h.customer.neighborhood}</td>
                         <td className="p-4 text-gray-600">{h.driver?.name || '-'}</td>
+                        <td className="p-4">
+                          {h.vehicle ? (
+                            <VehicleBadge vehicle={h.vehicle} />
+                          ) : (
+                            <span className="text-gray-400">-</span>
+                          )}
+                        </td>
                         <td className="p-4">
                           <PaymentChips delivery={h} />
                         </td>
@@ -2012,6 +2184,199 @@ export function Admin() {
                 <span className="text-[#E65100]">A cobrar: {formatBRL(totalToCollect)}</span>
                 <span className="text-gray-800">Total: {formatBRL(totalPaid + totalToCollect)}</span>
               </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showVehicleModal && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="bg-slate-700 text-white p-4 flex justify-between items-center shrink-0">
+              <h3 className="font-bold flex items-center gap-2">
+                <Car size={18} /> Gerenciar Veículos
+              </h3>
+              <button
+                onClick={() => {
+                  setShowVehicleModal(false);
+                  cancelEditVehicle();
+                }}
+                className="text-slate-300 hover:text-white"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="flex flex-col md:flex-row overflow-hidden">
+              <div className="w-full md:w-2/5 p-5 border-r border-gray-100 bg-gray-50 overflow-y-auto">
+                <h4 className="text-sm font-bold text-gray-800 mb-4 flex items-center gap-2">
+                  {editingVehicleId ? (
+                    <Pencil size={16} className="text-slate-700" />
+                  ) : (
+                    <Car size={16} className="text-slate-700" />
+                  )}
+                  {editingVehicleId ? 'Editar Veículo' : 'Novo Veículo'}
+                </h4>
+                <form onSubmit={handleSaveVehicle} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      Modelo / Nome *
+                    </label>
+                    <input
+                      required
+                      type="text"
+                      value={vehicleForm.name}
+                      onChange={(e) => setVehicleForm({ ...vehicleForm, name: e.target.value })}
+                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-slate-700 text-sm"
+                      placeholder="Ex.: Fiat Fiorino Branca"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      Placa *
+                    </label>
+                    <input
+                      required
+                      type="text"
+                      maxLength={8}
+                      value={vehicleForm.plate}
+                      onChange={(e) =>
+                        setVehicleForm({
+                          ...vehicleForm,
+                          plate: e.target.value.toUpperCase().replace(/\s+/g, ''),
+                        })
+                      }
+                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-slate-700 text-sm font-semibold uppercase tracking-wider"
+                      placeholder="Ex.: ABC1D23 ou ABC-1234"
+                    />
+                    <p className="text-[11px] text-gray-400 mt-1">
+                      Veículos ficam disponíveis para todos os mercados.
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      disabled={loadingVehicle}
+                      className="flex-1 bg-slate-700 text-white font-bold text-sm py-3 rounded-lg shadow-sm hover:bg-slate-800 transition-colors disabled:opacity-50"
+                    >
+                      {loadingVehicle
+                        ? 'Salvando...'
+                        : editingVehicleId
+                          ? 'Salvar Alterações'
+                          : 'Cadastrar Veículo'}
+                    </button>
+                    {editingVehicleId && (
+                      <button
+                        type="button"
+                        onClick={cancelEditVehicle}
+                        className="px-4 text-sm font-semibold text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                  </div>
+                </form>
+              </div>
+
+              <div className="w-full md:w-3/5 p-5 overflow-y-auto bg-white flex flex-col">
+                <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+                  <h4 className="text-sm font-bold text-gray-800 flex items-center gap-2">
+                    <Shield size={16} className="text-slate-700" /> Veículos Cadastrados (
+                    {filteredVehicles.length})
+                  </h4>
+                  {vehicleSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setVehicleSearch('')}
+                      className="text-xs font-semibold text-slate-700 hover:underline"
+                    >
+                      Limpar busca
+                    </button>
+                  )}
+                </div>
+
+                <div className="relative mb-4">
+                  <Search size={14} className="absolute left-3 top-2.5 text-gray-400" />
+                  <input
+                    type="text"
+                    placeholder="Buscar por modelo ou placa..."
+                    value={vehicleSearch}
+                    onChange={(e) => setVehicleSearch(e.target.value)}
+                    className="w-full border border-gray-300 rounded-lg p-2 pl-8 text-xs outline-none focus:border-slate-700"
+                  />
+                </div>
+
+                {loadingVehiclesList ? (
+                  <div className="flex items-center justify-center py-12">
+                    <Loader2 className="animate-spin text-slate-700" size={26} />
+                  </div>
+                ) : filteredVehicles.length === 0 ? (
+                  <p className="text-sm text-gray-400">
+                    {vehicles.length === 0
+                      ? 'Nenhum veículo cadastrado.'
+                      : 'Nenhum veículo encontrado para essa busca.'}
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredVehicles.map((v) => (
+                      <div
+                        key={v.id}
+                        className={`border rounded-lg p-3 transition-colors ${
+                          editingVehicleId === v.id
+                            ? 'border-slate-500 bg-slate-50'
+                            : v.active
+                              ? 'border-gray-200'
+                              : 'border-gray-200 bg-gray-50 opacity-70'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="font-bold text-gray-800 text-sm flex items-center gap-2 flex-wrap">
+                              <span>{v.name}</span>
+                              <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 tracking-wider">
+                                {v.plate}
+                              </span>
+                              {!v.active && (
+                                <span className="text-[10px] font-bold bg-gray-200 text-gray-600 px-2 py-0.5 rounded-full">
+                                  Desativado
+                                </span>
+                              )}
+                            </p>
+                            <p className="text-[11px] text-gray-500 mt-1">
+                              {v._count?.deliveries ?? 0} entrega(s) vinculada(s)
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => startEditVehicle(v)}
+                              className="p-1.5 text-gray-400 hover:text-slate-700"
+                              title="Editar veículo"
+                            >
+                              <Pencil size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleVehicle(v)}
+                              className="text-[11px] font-semibold px-2 py-1 rounded-md border border-gray-200 text-gray-600 hover:bg-gray-50"
+                            >
+                              {v.active ? 'Desativar' : 'Ativar'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteVehicle(v)}
+                              className="p-1.5 text-red-400 hover:text-red-600"
+                              title="Excluir veículo"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>

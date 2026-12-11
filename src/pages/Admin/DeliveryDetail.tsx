@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Ban,
+  Car,
   CheckCircle2,
   Circle,
   FileText,
@@ -19,7 +20,7 @@ import {
 } from 'lucide-react';
 import { PaymentPanel } from '../../components/ui/PaymentBadges';
 import type { PaymentInfo } from '../../components/ui/PaymentBadges';
-import type { HistoryFilters, OrderOrigin } from './index';
+import type { DeliveryVehicle, HistoryFilters, OrderOrigin } from './index';
 import { MarketBadge } from '../../components/ui/MarketBadge';
 
 interface DeliveryAttempt {
@@ -59,6 +60,7 @@ interface DetailDelivery extends PaymentInfo {
     reference?: string | null;
   };
   driver: { id: string; name: string } | null;
+  vehicle?: DeliveryVehicle | null;
   market?: { id: string; name: string } | null;
 }
 
@@ -176,9 +178,9 @@ const buildTimeline = (delivery: DetailDelivery): TimelineStep[] => {
       if (event.action === 'ASSIGNED') {
         steps.push({
           key: `event-${event.id}`,
-          title: event.driver
-            ? `Atribuída ao motorista ${event.driver.name}`
-            : event.reason || 'Motorista atribuído',
+          title:
+            event.reason ||
+            (event.driver ? `Atribuída ao motorista ${event.driver.name}` : 'Motorista atribuído'),
           at: event.createdAt,
           note: `Esperou ${span} no caixa`,
           done: true,
@@ -274,7 +276,7 @@ const buildTimeline = (delivery: DetailDelivery): TimelineStep[] => {
     if (status === 'PENDING' && !driver) {
       steps.push({
         key: 'pending-driver',
-        title: 'Aguardando atribuição de motorista',
+        title: 'Aguardando atribuição de motorista e veículo',
         at: null,
         note: null,
         done: false,
@@ -286,7 +288,7 @@ const buildTimeline = (delivery: DetailDelivery): TimelineStep[] => {
         key: 'pending-reassign',
         title: driver
           ? `Aguardando nova saída (${driver.name}) ou reatribuição`
-          : 'Aguardando reatribuição para outro motorista',
+          : 'Aguardando reatribuição de motorista e veículo',
         at: null,
         note: null,
         done: false,
@@ -605,6 +607,19 @@ export function DeliveryDetail() {
               <span className="font-semibold">{delivery.driver.name}</span>
             ) : (
               <span className="text-[#E65100] font-semibold">Sem motorista</span>
+            )}
+          </p>
+          <p className="flex items-center gap-2">
+            <Car size={16} className="text-gray-400 flex-shrink-0" />
+            {delivery.vehicle ? (
+              <span className="flex items-center gap-2 flex-wrap">
+                <span className="font-semibold">{delivery.vehicle.name}</span>
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 tracking-wider">
+                  {delivery.vehicle.plate}
+                </span>
+              </span>
+            ) : (
+              <span className="text-gray-400">Sem veículo</span>
             )}
           </p>
           <p className="flex items-center gap-2">
