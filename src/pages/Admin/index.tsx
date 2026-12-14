@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, MouseEvent as ReactMouseEvent } from "react";
 import axios from "axios";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
@@ -190,6 +190,15 @@ export function Admin() {
 
   const mapSectionRef = useRef<HTMLDivElement | null>(null);
   const tableSectionRef = useRef<HTMLDivElement | null>(null);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef({
+    isDown: false,
+    startX: 0,
+    startScrollLeft: 0,
+    didDrag: false,
+  });
+
+  const [isDraggingTable, setIsDraggingTable] = useState(false);
 
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -291,6 +300,53 @@ export function Admin() {
   const effectiveOrigin: "ALL" | OrderOrigin = dashboardFilters
     ? dashboardFilters.origin
     : selectedOrigin;
+
+  const handleTableMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("button, a, input, select, textarea")) return;
+    const container = tableScrollRef.current;
+    if (!container) return;
+
+    dragStateRef.current = {
+      isDown: true,
+      startX: e.pageX,
+      startScrollLeft: container.scrollLeft,
+      didDrag: false,
+    };
+    setIsDraggingTable(true);
+  };
+
+  const handleTableMouseMove = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const state = dragStateRef.current;
+    if (!state.isDown) return;
+    const container = tableScrollRef.current;
+    if (!container) return;
+
+    const deltaX = e.pageX - state.startX;
+    if (Math.abs(deltaX) > 6) {
+      state.didDrag = true;
+    }
+    if (state.didDrag) {
+      e.preventDefault();
+      container.scrollLeft = state.startScrollLeft - deltaX;
+    }
+  };
+
+  const handleTableMouseEnd = () => {
+    if (!dragStateRef.current.isDown) return;
+    dragStateRef.current.isDown = false;
+    setIsDraggingTable(false);
+    if (dragStateRef.current.didDrag) {
+      window.setTimeout(() => {
+        dragStateRef.current.didDrag = false;
+      }, 0);
+    }
+  };
+
+  const scrollTableBy = (offset: number) => {
+    tableScrollRef.current?.scrollBy({ left: offset, behavior: "smooth" });
+  };
 
   const buildDashboardParams = useCallback(() => {
     const params: Record<string, string> = { marketId: selectedMarket };
@@ -2092,7 +2148,7 @@ export function Admin() {
           ref={tableSectionRef}
           className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden flex flex-col"
         >
-          <div className="px-5 pt-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="px-4 sm:px-5 pt-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-6">
               <button
                 type="button"
@@ -2186,9 +2242,9 @@ export function Admin() {
 
           {activeTableTab === "DELIVERIES" ? (
             <>
-              <div className="px-5 py-3 border-b border-slate-100 space-y-3">
+              <div className="px-4 sm:px-5 py-3 border-b border-slate-100 space-y-3">
                 <div className="flex items-center justify-between gap-3 flex-wrap">
-                  <div className="flex items-center gap-1.5 flex-wrap">
+                  <div className="flex items-center gap-1.5 overflow-x-auto flex-nowrap sm:flex-wrap pb-1 sm:pb-0 max-w-full">
                     {(
                       [
                         { key: "ALL", label: "Todas", count: statusCounts.ALL },
@@ -2243,7 +2299,7 @@ export function Admin() {
                           setQuickStatus(pill.key);
                           setCurrentPage(1);
                         }}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 ${
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                           quickStatus === pill.key
                             ? "bg-slate-900 text-white"
                             : "text-slate-600 hover:bg-slate-100"
@@ -2372,8 +2428,44 @@ export function Admin() {
                 )}
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
+              <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-100 flex items-center justify-between gap-2 lg:hidden">
+                <span className="text-[11px] font-medium text-slate-500">
+                  Arraste a tabela para os lados para ver mais colunas
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => scrollTableBy(-240)}
+                    className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 active:bg-slate-100"
+                    title="Rolar tabela para a esquerda"
+                  >
+                    <ChevronLeft size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => scrollTableBy(240)}
+                    className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 active:bg-slate-100"
+                    title="Rolar tabela para a direita"
+                  >
+                    <ChevronRight size={14} />
+                  </button>
+                </div>
+              </div>
+
+              <div
+                ref={tableScrollRef}
+                onMouseDown={handleTableMouseDown}
+                onMouseMove={handleTableMouseMove}
+                onMouseUp={handleTableMouseEnd}
+                onMouseLeave={handleTableMouseEnd}
+                style={{ WebkitOverflowScrolling: "touch" }}
+                className={`overflow-x-auto overscroll-x-contain w-full ${
+                  isDraggingTable
+                    ? "cursor-grabbing select-none"
+                    : "cursor-grab"
+                }`}
+              >
+                <table className="w-full min-w-[820px] text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                       <th className="py-3 pl-5 pr-2 w-8"></th>
@@ -2417,7 +2509,10 @@ export function Admin() {
                         return (
                           <tr
                             key={d.id}
-                            onClick={() => goToDetails(d.id)}
+                            onClick={() => {
+                              if (dragStateRef.current.didDrag) return;
+                              goToDetails(d.id);
+                            }}
                             className={`cursor-pointer transition-colors ${
                               isFocused || isPinned
                                 ? "bg-blue-50/50"
@@ -2598,7 +2693,7 @@ export function Admin() {
                 </table>
               </div>
 
-              <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+              <div className="px-4 sm:px-5 py-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                 <span>
                   {filteredTableDeliveries.length === 0
                     ? "Nenhuma entrega"
