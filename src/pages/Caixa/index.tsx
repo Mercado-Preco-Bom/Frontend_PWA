@@ -1426,17 +1426,20 @@ export function Caixa() {
         );
 
   const filteredDeliveries = originFilteredDeliveries
-    .filter((d) =>
-      activeTab === "PENDING" ? isWaitingAssignment(d) : d.status === activeTab,
-    )
-    .sort((a, b) => {
-      if (activeTab === "PENDING") {
-        const aPostponed = a.status === "POSTPONED" ? 0 : 1;
-        const bPostponed = b.status === "POSTPONED" ? 0 : 1;
-        if (aPostponed !== bPostponed) return aPostponed - bPostponed;
-      }
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-    });
+      .filter((d) =>
+        activeTab === "PENDING" ? isWaitingAssignment(d) : d.status === activeTab,
+      )
+      .sort((a, b) => {
+        if (activeTab === "CANCELED") {
+          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        }
+        if (activeTab === "PENDING") {
+          const aPostponed = a.status === "POSTPONED" ? 0 : 1;
+          const bPostponed = b.status === "POSTPONED" ? 0 : 1;
+          if (aPostponed !== bPostponed) return aPostponed - bPostponed;
+        }
+        return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      });
 
   const countPending =
     originFilteredDeliveries.filter(isWaitingAssignment).length;

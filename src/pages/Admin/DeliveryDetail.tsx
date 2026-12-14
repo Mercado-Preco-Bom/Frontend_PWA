@@ -554,42 +554,43 @@ export function DeliveryDetail() {
   }, [API_URL, id]);
 
   const mapDelivery = useMemo<DashboardDelivery | null>(() => {
-    if (!delivery) return null;
-    return {
-      id: delivery.id,
-      status: delivery.status,
-      origin: delivery.origin,
-      createdAt: delivery.createdAt,
-      startedAt: delivery.startedAt,
-      finishedAt: delivery.finishedAt,
-      assignedAt: delivery.assignedAt,
-      startLatitude: delivery.startLatitude ?? null,
-      startLongitude: delivery.startLongitude ?? null,
-      endLatitude: delivery.endLatitude ?? null,
-      endLongitude: delivery.endLongitude ?? null,
-      driverId: delivery.driverId ?? delivery.driver?.id ?? null,
-      customer: {
-        name: delivery.customer.name,
-        neighborhood: delivery.customer.neighborhood ?? "",
-        street: delivery.customer.street ?? undefined,
-        number: delivery.customer.number ?? undefined,
-        latitude: delivery.customer.latitude ?? null,
-        longitude: delivery.customer.longitude ?? null,
-      },
-      driver: delivery.driver
-        ? { id: delivery.driver.id, name: delivery.driver.name }
-        : null,
-      vehicle: delivery.vehicle ?? null,
-      isPaid: delivery.isPaid,
-      amount: delivery.amount,
-      paymentMethod: delivery.paymentMethod,
-      changeFor: delivery.changeFor,
-      boxCount: delivery.boxCount,
-      description: delivery.description,
-      cancelReason: delivery.cancelReason,
-      market: delivery.market ?? null,
-    };
-  }, [delivery]);
+      if (!delivery) return null;
+      return {
+        id: delivery.id,
+        status: delivery.status,
+        origin: delivery.origin,
+        createdAt: delivery.createdAt,
+        startedAt: delivery.startedAt,
+        finishedAt: delivery.finishedAt,
+        assignedAt: delivery.assignedAt,
+        startLatitude: delivery.startLatitude ?? null,
+        startLongitude: delivery.startLongitude ?? null,
+        endLatitude: delivery.endLatitude ?? null,
+        endLongitude: delivery.endLongitude ?? null,
+        driverId: delivery.driverId ?? delivery.driver?.id ?? null,
+        attempts: delivery.attempts ?? [],
+        customer: {
+          name: delivery.customer.name,
+          neighborhood: delivery.customer.neighborhood ?? "",
+          street: delivery.customer.street ?? undefined,
+          number: delivery.customer.number ?? undefined,
+          latitude: delivery.customer.latitude ?? null,
+          longitude: delivery.customer.longitude ?? null,
+        },
+        driver: delivery.driver
+          ? { id: delivery.driver.id, name: delivery.driver.name }
+          : null,
+        vehicle: delivery.vehicle ?? null,
+        isPaid: delivery.isPaid,
+        amount: delivery.amount,
+        paymentMethod: delivery.paymentMethod,
+        changeFor: delivery.changeFor,
+        boxCount: delivery.boxCount,
+        description: delivery.description,
+        cancelReason: delivery.cancelReason,
+        market: delivery.market ?? null,
+      };
+    }, [delivery]);
 
   const mapDrivers = useMemo<DashboardDriver[]>(() => {
     if (!delivery?.driver || !mapDelivery) return [];
@@ -687,11 +688,16 @@ export function DeliveryDetail() {
   );
   const showEndPoint = hasPoint(delivery.endLatitude, delivery.endLongitude);
   const showCustomerPoint = hasPoint(customer.latitude, customer.longitude);
+
+  const hasAttemptPoint = (delivery.attempts ?? []).some((a) =>
+      hasPoint(a.latitude, a.longitude),
+    );
   const hasAnyMapData =
-    showStartPoint ||
-    showEndPoint ||
-    showCustomerPoint ||
-    mapDrivers.length > 0;
+      showStartPoint ||
+      showEndPoint ||
+      showCustomerPoint ||
+      hasAttemptPoint ||
+      mapDrivers.length > 0;
 
   const postponeAttempts = [...(delivery.attempts ?? [])]
     .filter((a) => a.action === "POSTPONED")

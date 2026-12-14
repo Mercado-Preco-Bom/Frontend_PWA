@@ -18,6 +18,8 @@ export interface DashboardDeliveryAttempt {
   id: string;
   action: string;
   reason: string;
+  latitude?: number | null;
+  longitude?: number | null;
   createdAt: string;
   driver?: { id: string; name: string } | null;
 }
