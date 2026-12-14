@@ -2080,6 +2080,16 @@ export function Caixa() {
                       new Date(a.createdAt).getTime(),
                   );
                 const lastPostpone = postponeAttempts[0] ?? null;
+                const lastAttemptDriver =
+                  lastPostpone?.driver ??
+                  [...(delivery.attempts ?? [])]
+                    .filter((a) => a.driver)
+                    .sort(
+                      (a, b) =>
+                        new Date(b.createdAt).getTime() -
+                        new Date(a.createdAt).getTime(),
+                    )[0]?.driver ??
+                  null;
                 const isPostponed = delivery.status === "POSTPONED";
                 const wasPostponedBefore = postponeAttempts.length > 0;
                 const isTemp = delivery.id.startsWith("temp-");
@@ -2206,20 +2216,27 @@ export function Caixa() {
                     </div>
 
                     {isPostponed && lastPostpone && (
-                      <div className="bg-orange-50 border border-orange-200 rounded-lg p-2.5 my-2 space-y-0.5">
+                      <div className="bg-orange-50 border border-orange-200 rounded-lg p-2.5 my-2 space-y-1">
                         <p className="text-xs text-orange-900 font-bold flex items-center gap-1.5">
                           <AlertTriangle
                             size={13}
                             className="text-orange-600 flex-shrink-0"
                           />
                           <span>
-                            Adiada
-                            {lastPostpone.driver
-                              ? ` por ${lastPostpone.driver.name.split(" ")[0]}`
-                              : ""}
-                            {` às ${formatClock(lastPostpone.createdAt)}`}
+                            Entrega adiada às{" "}
+                            {formatClock(lastPostpone.createdAt)}
                           </span>
                         </p>
+                        {lastAttemptDriver && (
+                          <p className="text-xs text-orange-900">
+                            <span className="font-semibold">
+                              Último motorista:
+                            </span>{" "}
+                            <span className="font-bold">
+                              {lastAttemptDriver.name}
+                            </span>
+                          </p>
+                        )}
                         <p className="text-xs text-orange-800">
                           <span className="font-semibold">Motivo:</span>{" "}
                           {lastPostpone.reason}
@@ -2262,6 +2279,13 @@ export function Caixa() {
                           Mot. {delivery.driver.name.split(" ")[0]}
                         </span>
                       )}
+                      {!delivery.driver &&
+                        wasPostponedBefore &&
+                        lastAttemptDriver && (
+                          <span className="font-semibold bg-orange-100 text-orange-900 border border-orange-300 px-2 py-1 rounded-full text-[10px]">
+                            Último mot.: {lastAttemptDriver.name.split(" ")[0]}
+                          </span>
+                        )}
                       {delivery.vehicle && (
                         <span className="inline-flex items-center gap-1 font-bold bg-slate-100 text-slate-700 border border-slate-200 px-2 py-1 rounded-full text-[10px]">
                           <Car size={11} />{" "}
@@ -2327,28 +2351,34 @@ export function Caixa() {
                         </div>
 
                         <div className="flex gap-2 flex-wrap">
-                          {drivers.map((driver) => (
-                            <button
-                              key={driver.id}
-                              type="button"
-                              disabled={isTemp || vehicles.length === 0}
-                              onClick={() =>
-                                handleChangeDriver(
-                                  delivery,
-                                  driver.id,
-                                  draftVehicleId,
-                                )
-                              }
-                              className={`flex-1 text-white text-xs font-semibold py-2 px-2 rounded transition disabled:opacity-50 ${
-                                draftVehicleId
-                                  ? "bg-[#1A4B9F] hover:bg-blue-800"
-                                  : "bg-[#1A4B9F]/70 hover:bg-[#1A4B9F]"
-                              }`}
-                            >
-                              {isPostponed ? "Reatribuir a" : "Atribuir a"}{" "}
-                              {driver.name.split(" ")[0]}
-                            </button>
-                          ))}
+                          {drivers.map((driver) => {
+                            const wasLastDriver =
+                              isPostponed &&
+                              lastAttemptDriver?.id === driver.id;
+                            return (
+                              <button
+                                key={driver.id}
+                                type="button"
+                                disabled={isTemp || vehicles.length === 0}
+                                onClick={() =>
+                                  handleChangeDriver(
+                                    delivery,
+                                    driver.id,
+                                    draftVehicleId,
+                                  )
+                                }
+                                className={`flex-1 text-white text-xs font-semibold py-2 px-2 rounded transition disabled:opacity-50 ${
+                                  draftVehicleId
+                                    ? "bg-[#1A4B9F] hover:bg-blue-800"
+                                    : "bg-[#1A4B9F]/70 hover:bg-[#1A4B9F]"
+                                }`}
+                              >
+                                {isPostponed ? "Reatribuir a" : "Atribuir a"}{" "}
+                                {driver.name.split(" ")[0]}
+                                {wasLastDriver ? " (último)" : ""}
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
                     )}
