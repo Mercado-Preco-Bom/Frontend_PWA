@@ -98,10 +98,11 @@ interface ViaCepResult {
 interface Customer {
   id: string;
   name: string;
+  phone?: string | null;
   street?: string | null;
   number?: string | null;
   neighborhood?: string;
-  reference?: string;
+  reference?: string | null;
   isRural?: boolean;
   latitude?: number | null;
   longitude?: number | null;
@@ -167,6 +168,34 @@ const normalizeSearch = (text: string) =>
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .trim();
+
+const parseNeighborhoodAndCity = (neighborhood?: string | null) => {
+  const raw = (neighborhood ?? "").trim();
+  const match = raw.match(/^(.*)\(([^()]+)\)\s*$/);
+  if (match) {
+    const bairro = match[1].trim();
+    const cidade = match[2].trim();
+    const knownCity = CIDADES_VALE.find(
+      (c) => c !== "Outra" && c.toLowerCase() === cidade.toLowerCase(),
+    );
+    return {
+      selectedCity: knownCity ?? "Outra",
+      customCity: knownCity ? "" : cidade,
+      rawNeighborhood: bairro,
+      isManualNeighborhood: true,
+    };
+  }
+
+  const matchedBairro = BAIRROS_REGISTRO.find(
+    (b) => b.toLowerCase() === raw.toLowerCase(),
+  );
+  return {
+    selectedCity: "Registro",
+    customCity: "",
+    rawNeighborhood: matchedBairro ?? (raw || "Centro"),
+    isManualNeighborhood: Boolean(raw && !matchedBairro),
+  };
+};
 
 const getLoggedUserId = (): string | null => {
   const userKeys = ["@PrecoBom:user", "user", "@preco_bom:user"];
@@ -360,6 +389,7 @@ interface CustomerSearchSelectProps {
   placeholder?: string;
   rightAction?: ReactNode;
   onCreateWithName?: (name: string) => void;
+  onEditCustomer?: (customer: Customer) => void;
 }
 
 function CustomerSearchSelect({
@@ -369,6 +399,7 @@ function CustomerSearchSelect({
   placeholder = "Digite o nome do cliente...",
   rightAction,
   onCreateWithName,
+  onEditCustomer,
 }: CustomerSearchSelectProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -469,7 +500,7 @@ function CustomerSearchSelect({
           type="text"
           value={!open && selectedCustomer ? selectedCustomer.name : query}
           onFocus={() => {
-            if (!query && selectedCustomer) setQuery(selectedCustomer.name);
+            if (selectedCustomer) setQuery(selectedCustomer.name);
             setOpen(true);
           }}
           onChange={(e) => {
@@ -485,7 +516,7 @@ function CustomerSearchSelect({
           }}
           placeholder={placeholder}
           autoComplete="off"
-          className="flex-1 min-w-0 p-3 outline-none text-sm text-gray-800 bg-transparent"
+          className="flex-1 min-w-0 p-3 outline-none text-base sm:text-sm text-gray-800 bg-transparent"
         />
         {(query || value) && (
           <button
@@ -549,28 +580,45 @@ function CustomerSearchSelect({
                         e.preventDefault();
                         handleSelect(c);
                       }}
-                      className={`cursor-pointer px-3 py-2.5 transition-colors ${
+                      className={`cursor-pointer px-3 py-2.5 transition-colors flex items-center justify-between gap-2 ${
                         isSelected ? "bg-blue-50" : "hover:bg-gray-50"
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`text-sm font-semibold truncate ${
-                            isSelected ? "text-[#1A4B9F]" : "text-gray-800"
-                          }`}
-                        >
-                          {c.name}
-                        </span>
-                        {c.isRural && (
-                          <span className="inline-flex items-center gap-0.5 text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full shrink-0">
-                            <Sprout size={10} /> SÍTIO
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`text-sm font-semibold truncate ${
+                              isSelected ? "text-[#1A4B9F]" : "text-gray-800"
+                            }`}
+                          >
+                            {c.name}
                           </span>
+                          {c.isRural && (
+                            <span className="inline-flex items-center gap-0.5 text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full shrink-0">
+                              <Sprout size={10} /> SÍTIO
+                            </span>
+                          )}
+                        </div>
+                        {destination && (
+                          <p className="text-[11px] text-gray-500 truncate mt-0.5">
+                            {destination}
+                          </p>
                         )}
                       </div>
-                      {destination && (
-                        <p className="text-[11px] text-gray-500 truncate mt-0.5">
-                          {destination}
-                        </p>
+                      {onEditCustomer && (
+                        <button
+                          type="button"
+                          title={`Editar ${c.name}`}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setOpen(false);
+                            onEditCustomer(c);
+                          }}
+                          className="shrink-0 w-9 h-9 rounded-lg flex items-center justify-center text-[#1A4B9F] bg-blue-50/80 hover:bg-blue-100 active:bg-blue-200 transition-colors"
+                        >
+                          <Pencil size={14} />
+                        </button>
                       )}
                     </li>
                   );
@@ -588,11 +636,32 @@ function CustomerSearchSelect({
       )}
 
       {selectedCustomer && (
-        <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[#1A4B9F] bg-blue-50/70 border border-blue-100 rounded-lg px-2.5 py-1.5">
-          <MapPin size={12} className="flex-shrink-0 text-[#E53E3E]" />
-          <span className="truncate font-medium">
-            {formatDestination(selectedCustomer) || "Endereço não informado"}
-          </span>
+        <div className="mt-2 flex items-center justify-between gap-2 text-xs text-[#1A4B9F] bg-blue-50/70 border border-blue-100 rounded-lg px-2.5 py-2">
+          <div className="flex items-start gap-1.5 min-w-0">
+            <MapPin
+              size={13}
+              className="flex-shrink-0 text-[#E53E3E] mt-0.5"
+            />
+            <div className="min-w-0">
+              <p className="truncate font-medium text-[11px] leading-snug">
+                {formatDestination(selectedCustomer) || "Endereço não informado"}
+              </p>
+              {selectedCustomer.phone && (
+                <p className="text-[10px] text-slate-500 truncate mt-0.5">
+                  {selectedCustomer.phone}
+                </p>
+              )}
+            </div>
+          </div>
+          {onEditCustomer && (
+            <button
+              type="button"
+              onClick={() => onEditCustomer(selectedCustomer)}
+              className="inline-flex items-center gap-1 shrink-0 font-bold text-[11px] text-[#1A4B9F] bg-white border border-blue-200 hover:bg-blue-100 active:bg-blue-200 px-2.5 py-1.5 rounded-md transition-colors"
+            >
+              <Pencil size={12} /> Editar
+            </button>
+          )}
         </div>
       )}
 
@@ -654,6 +723,9 @@ export function Caixa() {
   const [savingCancel, setSavingCancel] = useState(false);
 
   const [showCustomerModal, setShowCustomerModal] = useState(false);
+  const [editingCustomerId, setEditingCustomerId] = useState<string | null>(
+    null,
+  );
   const [loadingCustomer, setLoadingCustomer] = useState(false);
   const [newCustomer, setNewCustomer] = useState({
     name: "",
@@ -856,6 +928,7 @@ export function Caixa() {
   };
 
   const openNewCustomerModal = (prefillName = "") => {
+    setEditingCustomerId(null);
     setIsRural(false);
     setNewCustomer({
       name: prefillName,
@@ -874,7 +947,29 @@ export function Caixa() {
     setShowCustomerModal(true);
   };
 
+  const openEditCustomerModal = (customer: Customer) => {
+    const parsed = parseNeighborhoodAndCity(customer.neighborhood);
+    setEditingCustomerId(customer.id);
+    setIsRural(Boolean(customer.isRural));
+    setNewCustomer({
+      name: customer.name ?? "",
+      phone: customer.phone ?? "",
+      street: customer.street ?? "",
+      number: customer.number ?? "",
+      neighborhood: customer.neighborhood ?? "Centro",
+      reference: customer.reference ?? "",
+    });
+    setSelectedCity(parsed.selectedCity);
+    setCustomCity(parsed.customCity);
+    setRawNeighborhood(parsed.rawNeighborhood);
+    setIsManualNeighborhood(parsed.isManualNeighborhood);
+    setStreetSuggestions([]);
+    setShowSuggestions(false);
+    setShowCustomerModal(true);
+  };
+
   const resetCustomerModal = () => {
+    setEditingCustomerId(null);
     setIsRural(false);
     setNewCustomer({
       name: "",
@@ -895,19 +990,61 @@ export function Caixa() {
 
   const handleCreateCustomer = async (e: FormEvent) => {
     e.preventDefault();
+    if (!newCustomer.name.trim()) return alert("Por favor, informe o nome.");
     if (!computedNeighborhood) return alert("Por favor, informe o bairro.");
+    if (!isRural && (!newCustomer.street.trim() || !newCustomer.number.trim())) {
+      return alert("Informe a rua e o número (ou marque como sítio).");
+    }
+
     setLoadingCustomer(true);
+    const payload = {
+      name: newCustomer.name.trim(),
+      phone: newCustomer.phone.trim() || null,
+      street: newCustomer.street.trim() || null,
+      number: newCustomer.number.trim() || null,
+      neighborhood: computedNeighborhood,
+      reference: newCustomer.reference.trim() || null,
+      isRural,
+    };
+
     try {
-      const response = await axios.post(`${API_URL}/customers`, {
-        ...newCustomer,
-        neighborhood: computedNeighborhood,
-        isRural,
-      });
-      setCustomers((prev) => [...prev, response.data]);
-      setSelectedCustomerId(response.data.id);
+      if (editingCustomerId) {
+        const response = await axios.put(
+          `${API_URL}/customers/${editingCustomerId}`,
+          payload,
+        );
+        const updated: Customer = response.data;
+        setCustomers((prev) =>
+          prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)),
+        );
+        setDeliveries((prev) =>
+          prev.map((d) =>
+            d.customer.id === updated.id
+              ? { ...d, customer: { ...d.customer, ...updated } }
+              : d,
+          ),
+        );
+        setEditing((prev) =>
+          prev && prev.customer.id === updated.id
+            ? { ...prev, customer: { ...prev.customer, ...updated } }
+            : prev,
+        );
+      } else {
+        const response = await axios.post(`${API_URL}/customers`, payload);
+        setCustomers((prev) => [...prev, response.data]);
+        setSelectedCustomerId(response.data.id);
+      }
       resetCustomerModal();
-    } catch {
-      alert("Erro ao cadastrar cliente. Verifique se preencheu tudo.");
+    } catch (error) {
+      const msg = axios.isAxiosError<{ error?: string }>(error)
+        ? error.response?.data?.error
+        : undefined;
+      alert(
+        msg ||
+          (editingCustomerId
+            ? "Erro ao atualizar cliente."
+            : "Erro ao cadastrar cliente. Verifique se preencheu tudo."),
+      );
     } finally {
       setLoadingCustomer(false);
     }
@@ -1426,20 +1563,20 @@ export function Caixa() {
         );
 
   const filteredDeliveries = originFilteredDeliveries
-      .filter((d) =>
-        activeTab === "PENDING" ? isWaitingAssignment(d) : d.status === activeTab,
-      )
-      .sort((a, b) => {
-        if (activeTab === "CANCELED") {
-          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-        }
-        if (activeTab === "PENDING") {
-          const aPostponed = a.status === "POSTPONED" ? 0 : 1;
-          const bPostponed = b.status === "POSTPONED" ? 0 : 1;
-          if (aPostponed !== bPostponed) return aPostponed - bPostponed;
-        }
-        return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-      });
+    .filter((d) =>
+      activeTab === "PENDING" ? isWaitingAssignment(d) : d.status === activeTab,
+    )
+    .sort((a, b) => {
+      if (activeTab === "CANCELED") {
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      }
+      if (activeTab === "PENDING") {
+        const aPostponed = a.status === "POSTPONED" ? 0 : 1;
+        const bPostponed = b.status === "POSTPONED" ? 0 : 1;
+        if (aPostponed !== bPostponed) return aPostponed - bPostponed;
+      }
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
 
   const countPending =
     originFilteredDeliveries.filter(isWaitingAssignment).length;
@@ -1542,6 +1679,7 @@ export function Caixa() {
               onChange={setSelectedCustomerId}
               placeholder="Pesquisar cliente por nome ou bairro..."
               onCreateWithName={(name) => openNewCustomerModal(name)}
+              onEditCustomer={openEditCustomerModal}
               rightAction={
                 <button
                   type="button"
@@ -1774,7 +1912,7 @@ export function Caixa() {
                   placeholder="0,00"
                   value={changeFor}
                   onChange={(e) => setChangeFor(e.target.value)}
-                  className="p-3 text-right outline-none text-sm text-gray-800 font-semibold w-1/2"
+                  className="p-3 text-right outline-none text-base sm:text-sm text-gray-800 font-semibold w-1/2"
                 />
               </div>
             )}
@@ -1800,7 +1938,7 @@ export function Caixa() {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Ex: Entregar pelos fundos, Cuidado frágil..."
-              className="w-full border border-gray-300 rounded-lg p-3 text-sm outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] resize-none h-20"
+              className="w-full border border-gray-300 rounded-lg p-3 text-base sm:text-sm outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] resize-none h-20"
             />
           </div>
 
@@ -1813,7 +1951,7 @@ export function Caixa() {
           </button>
         </div>
 
-        <div className="w-full lg:w-7/12 bg-white rounded-xl p-5 shadow-sm border border-gray-100 flex flex-col h-[80vh]">
+        <div className="w-full lg:w-7/12 bg-white rounded-xl p-5 shadow-sm border border-gray-100 flex flex-col min-h-[60vh] lg:h-[80vh]">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pl-1">
             <h2 className="text-lg font-bold text-gray-900">Despacho do Dia</h2>
             <div className="flex items-center gap-1.5 bg-gray-100 p-1 rounded-lg">
@@ -2066,7 +2204,7 @@ export function Caixa() {
             </div>
           )}
 
-          <div className="flex-1 overflow-y-auto pr-2 space-y-3">
+          <div className="flex-1 overflow-y-auto pr-1 space-y-3">
             {filteredDeliveries.length === 0 ? (
               <p className="text-center text-gray-400 text-sm mt-10">
                 Nenhuma entrega nesta aba.
@@ -2461,16 +2599,16 @@ export function Caixa() {
       </main>
 
       {editing && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[92vh]">
-            <div className="bg-[#1A4B9F] text-white p-4 flex justify-between items-center">
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-t-2xl sm:rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[92dvh]">
+            <div className="bg-[#1A4B9F] text-white p-4 flex justify-between items-center shrink-0">
               <h3 className="font-bold flex items-center gap-2">
                 <Pencil size={18} /> Editar entrega #{" "}
                 {editing.id.substring(0, 5)}
               </h3>
               <button
                 onClick={() => setEditing(null)}
-                className="text-blue-200 hover:text-white"
+                className="text-blue-200 hover:text-white p-1"
               >
                 <X size={20} />
               </button>
@@ -2490,6 +2628,7 @@ export function Caixa() {
                   onChange={(customerId) =>
                     setEditForm((prev) => ({ ...prev, customerId }))
                   }
+                  onEditCustomer={openEditCustomerModal}
                   placeholder="Pesquisar cliente por nome ou bairro..."
                 />
               </div>
@@ -2543,7 +2682,7 @@ export function Caixa() {
                         boxCount: parseInt(e.target.value, 10) || 1,
                       })
                     }
-                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-sm"
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-base sm:text-sm"
                   />
                 </div>
                 <div>
@@ -2560,7 +2699,7 @@ export function Caixa() {
                         vehicleId: nextDriverId ? prev.vehicleId : "",
                       }));
                     }}
-                    className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-sm"
+                    className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-base sm:text-sm"
                   >
                     <option value="">Sem motorista</option>
                     {drivers.map((d) => (
@@ -2588,7 +2727,7 @@ export function Caixa() {
                       vehicleId: e.target.value,
                     }))
                   }
-                  className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-sm disabled:bg-gray-100 disabled:text-gray-400"
+                  className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-base sm:text-sm disabled:bg-gray-100 disabled:text-gray-400"
                 >
                   <option value="">
                     {editForm.driverId
@@ -2650,7 +2789,7 @@ export function Caixa() {
                     onChange={(e) =>
                       setEditForm({ ...editForm, amount: e.target.value })
                     }
-                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-sm font-bold"
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-base sm:text-sm font-bold"
                   />
                 </div>
                 <div>
@@ -2669,7 +2808,7 @@ export function Caixa() {
                             : "",
                       })
                     }
-                    className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-sm"
+                    className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-base sm:text-sm"
                   >
                     {["Dinheiro", "Cartão", "Pix"].map((m) => (
                       <option key={m} value={m}>
@@ -2693,7 +2832,7 @@ export function Caixa() {
                     onChange={(e) =>
                       setEditForm({ ...editForm, changeFor: e.target.value })
                     }
-                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-sm"
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-base sm:text-sm"
                   />
                 </div>
               )}
@@ -2707,14 +2846,14 @@ export function Caixa() {
                   onChange={(e) =>
                     setEditForm({ ...editForm, description: e.target.value })
                   }
-                  className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#1A4B9F] resize-none h-20"
+                  className="w-full border border-gray-300 rounded-lg p-2.5 text-base sm:text-sm outline-none focus:border-[#1A4B9F] resize-none h-20"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={savingEdit}
-                className="w-full bg-[#1A4B9F] text-white font-bold text-sm py-3 rounded-lg shadow-sm hover:bg-blue-800 transition-colors disabled:opacity-50"
+                className="w-full bg-[#1A4B9F] text-white font-bold text-sm py-3.5 rounded-lg shadow-sm hover:bg-blue-800 transition-colors disabled:opacity-50"
               >
                 {savingEdit ? "Salvando..." : "Salvar alterações"}
               </button>
@@ -2724,15 +2863,15 @@ export function Caixa() {
       )}
 
       {canceling && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col max-h-[92vh]">
-            <div className="bg-[#E53E3E] text-white p-4 flex justify-between items-center">
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-t-2xl sm:rounded-xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col max-h-[92dvh]">
+            <div className="bg-[#E53E3E] text-white p-4 flex justify-between items-center shrink-0">
               <h3 className="font-bold flex items-center gap-2">
                 <Ban size={18} /> Justificar cancelamento
               </h3>
               <button
                 onClick={closeCancelModal}
-                className="text-red-100 hover:text-white"
+                className="text-red-100 hover:text-white p-1"
               >
                 <X size={20} />
               </button>
@@ -2804,7 +2943,7 @@ export function Caixa() {
                       ? "Ex: cliente ligou pedindo para cancelar..."
                       : "Explique o que aconteceu (mínimo 5 caracteres)..."
                   }
-                  className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#E53E3E] focus:ring-1 focus:ring-[#E53E3E] resize-none h-24"
+                  className="w-full border border-gray-300 rounded-lg p-2.5 text-base sm:text-sm outline-none focus:border-[#E53E3E] focus:ring-1 focus:ring-[#E53E3E] resize-none h-24"
                 />
                 <div className="flex justify-between items-center mt-1">
                   <span className="text-[11px] text-gray-400">
@@ -2827,7 +2966,7 @@ export function Caixa() {
                   type="button"
                   onClick={closeCancelModal}
                   disabled={savingCancel}
-                  className="flex-1 py-2.5 rounded-lg border border-gray-300 text-sm font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+                  className="flex-1 py-3 rounded-lg border border-gray-300 text-sm font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-50"
                 >
                   Voltar
                 </button>
@@ -2835,7 +2974,7 @@ export function Caixa() {
                   type="button"
                   onClick={handleConfirmCancel}
                   disabled={!canConfirmCancel}
-                  className="flex-1 py-2.5 rounded-lg bg-[#E53E3E] text-white text-sm font-bold hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  className="flex-1 py-3 rounded-lg bg-[#E53E3E] text-white text-sm font-bold hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                 >
                   {savingCancel ? "Cancelando..." : "Confirmar cancelamento"}
                 </button>
@@ -2846,15 +2985,23 @@ export function Caixa() {
       )}
 
       {showCustomerModal && (
-        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[92vh]">
-            <div className="bg-[#1A4B9F] text-white p-4 flex justify-between items-center">
+        <div className="fixed inset-0 bg-black/60 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-t-2xl sm:rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[92dvh]">
+            <div className="bg-[#1A4B9F] text-white p-4 flex justify-between items-center shrink-0">
               <h3 className="font-bold flex items-center gap-2">
-                <MapPin size={18} /> Cadastrar Novo Cliente
+                {editingCustomerId ? (
+                  <Pencil size={18} />
+                ) : (
+                  <MapPin size={18} />
+                )}
+                {editingCustomerId
+                  ? "Editar Cliente"
+                  : "Cadastrar Novo Cliente"}
               </h3>
               <button
+                type="button"
                 onClick={resetCustomerModal}
-                className="text-blue-200 hover:text-white"
+                className="text-blue-200 hover:text-white p-1"
               >
                 <X size={20} />
               </button>
@@ -2862,256 +3009,282 @@ export function Caixa() {
 
             <form
               onSubmit={handleCreateCustomer}
-              className="p-5 space-y-4 overflow-y-auto"
+              className="flex flex-col flex-1 min-h-0"
             >
-              <button
-                type="button"
-                onClick={() => setIsRural((v) => !v)}
-                className={`w-full flex items-start gap-3 text-left p-3 rounded-lg border-2 transition-colors ${
-                  isRural
-                    ? "bg-amber-50 border-amber-400"
-                    : "bg-white border-gray-200 hover:bg-gray-50"
-                }`}
-              >
-                <Sprout
-                  size={20}
-                  className={
-                    isRural ? "text-amber-600 mt-0.5" : "text-gray-400 mt-0.5"
-                  }
-                />
-                <span className="flex-1">
-                  <span
-                    className={`block text-xs font-extrabold ${isRural ? "text-amber-800" : "text-gray-600"}`}
-                  >
-                    {isRural ? "É SÍTIO / ZONA RURAL" : "É sítio / zona rural?"}
-                  </span>
-                  <span className="block text-[11px] text-gray-500 leading-snug">
-                    {isRural
-                      ? "Rua e número são opcionais. Na primeira entrega o motorista marca a localização no celular e nas próximas já vai direto."
-                      : "Toque se o cliente mora em sítio, sem rua/número formal."}
-                  </span>
-                </span>
-                <span
-                  className={`mt-0.5 w-9 h-5 rounded-full flex items-center px-0.5 transition-colors ${
+              <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+                <button
+                  type="button"
+                  onClick={() => setIsRural((v) => !v)}
+                  className={`w-full flex items-start gap-3 text-left p-3 rounded-lg border-2 transition-colors ${
                     isRural
-                      ? "bg-amber-500 justify-end"
-                      : "bg-gray-300 justify-start"
+                      ? "bg-amber-50 border-amber-400"
+                      : "bg-white border-gray-200 hover:bg-gray-50"
                   }`}
                 >
-                  <span className="w-4 h-4 bg-white rounded-full shadow" />
-                </span>
-              </button>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">
-                    Nome do Cliente / Local *
-                  </label>
-                  <input
-                    required
-                    autoFocus
-                    type="text"
-                    value={newCustomer.name}
-                    onChange={(e) =>
-                      setNewCustomer({ ...newCustomer, name: e.target.value })
+                  <Sprout
+                    size={20}
+                    className={
+                      isRural ? "text-amber-600 mt-0.5" : "text-gray-400 mt-0.5"
                     }
-                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
-                    placeholder="Ex: Dona Maria / Mercado Central"
                   />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">
-                    Telefone / WhatsApp
-                  </label>
-                  <input
-                    type="text"
-                    value={newCustomer.phone}
-                    onChange={(e) =>
-                      setNewCustomer({ ...newCustomer, phone: e.target.value })
-                    }
-                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
-                    placeholder="(13) 99999-9999"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">
-                    Cidade *
-                  </label>
-                  <select
-                    value={selectedCity}
-                    onChange={(e) => handleCityChange(e.target.value)}
-                    className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
+                  <span className="flex-1">
+                    <span
+                      className={`block text-xs font-extrabold ${isRural ? "text-amber-800" : "text-gray-600"}`}
+                    >
+                      {isRural
+                        ? "É SÍTIO / ZONA RURAL"
+                        : "É sítio / zona rural?"}
+                    </span>
+                    <span className="block text-[11px] text-gray-500 leading-snug">
+                      {isRural
+                        ? "Rua e número são opcionais. Na primeira entrega o motorista marca a localização no celular e nas próximas já vai direto."
+                        : "Toque se o cliente mora em sítio, sem rua/número formal."}
+                    </span>
+                  </span>
+                  <span
+                    className={`mt-0.5 w-9 h-5 rounded-full flex items-center px-0.5 transition-colors shrink-0 ${
+                      isRural
+                        ? "bg-amber-500 justify-end"
+                        : "bg-gray-300 justify-start"
+                    }`}
                   >
-                    {CIDADES_VALE.map((city) => (
-                      <option key={city} value={city}>
-                        {city === "Outra" ? "Outra cidade..." : `${city} - SP`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                    <span className="w-4 h-4 bg-white rounded-full shadow" />
+                  </span>
+                </button>
 
-                {selectedCity === "Outra" && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-gray-600 mb-1">
-                      Qual Cidade? *
+                      Nome do Cliente / Local *
                     </label>
                     <input
                       required
+                      autoFocus
                       type="text"
-                      value={customCity}
-                      onChange={(e) => setCustomCity(e.target.value)}
-                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
-                      placeholder="Digite o nome da cidade"
+                      value={newCustomer.name}
+                      onChange={(e) =>
+                        setNewCustomer({ ...newCustomer, name: e.target.value })
+                      }
+                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-base sm:text-sm"
+                      placeholder="Ex: Dona Maria / Mercado Central"
                     />
                   </div>
-                )}
-
-                <div
-                  className={selectedCity === "Outra" ? "sm:col-span-2" : ""}
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-gray-600">
-                      Bairro *
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      Telefone / WhatsApp
                     </label>
-                    {selectedCity === "Registro" && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRawNeighborhood(
-                            isManualNeighborhood ? "Centro" : "",
-                          );
-                          setIsManualNeighborhood(!isManualNeighborhood);
-                        }}
-                        className="text-[11px] font-semibold text-[#1A4B9F] hover:underline"
-                      >
-                        {isManualNeighborhood
-                          ? "Escolher da lista"
-                          : "Digitar outro bairro"}
-                      </button>
-                    )}
+                    <input
+                      type="tel"
+                      value={newCustomer.phone}
+                      onChange={(e) =>
+                        setNewCustomer({
+                          ...newCustomer,
+                          phone: e.target.value,
+                        })
+                      }
+                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-base sm:text-sm"
+                      placeholder="(13) 99999-9999"
+                    />
                   </div>
-                  {selectedCity === "Registro" && !isManualNeighborhood ? (
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      Cidade *
+                    </label>
                     <select
-                      required
-                      value={rawNeighborhood}
-                      onChange={(e) => setRawNeighborhood(e.target.value)}
-                      className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
+                      value={selectedCity}
+                      onChange={(e) => handleCityChange(e.target.value)}
+                      className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-base sm:text-sm"
                     >
-                      {BAIRROS_REGISTRO.map((bairro) => (
-                        <option key={bairro} value={bairro}>
-                          {bairro}
+                      {CIDADES_VALE.map((city) => (
+                        <option key={city} value={city}>
+                          {city === "Outra"
+                            ? "Outra cidade..."
+                            : `${city} - SP`}
                         </option>
                       ))}
                     </select>
-                  ) : (
-                    <input
-                      required
-                      type="text"
-                      value={rawNeighborhood}
-                      onChange={(e) => setRawNeighborhood(e.target.value)}
-                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
-                      placeholder={`Digite o bairro em ${activeCityName}`}
-                    />
+                  </div>
+
+                  {selectedCity === "Outra" && (
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Qual Cidade? *
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        value={customCity}
+                        onChange={(e) => setCustomCity(e.target.value)}
+                        className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-base sm:text-sm"
+                        placeholder="Digite o nome da cidade"
+                      />
+                    </div>
                   )}
-                </div>
-              </div>
 
-              <div className="grid grid-cols-3 gap-4">
-                <div className="col-span-2 relative">
-                  <label className="block text-xs font-semibold text-gray-600 mb-1">
-                    {isRural
-                      ? "Rua / Estrada (opcional)"
-                      : "Rua / Logradouro *"}
-                  </label>
-                  <input
-                    required={!isRural}
-                    type="text"
-                    value={newCustomer.street}
-                    onChange={(e) => {
-                      setNewCustomer({
-                        ...newCustomer,
-                        street: e.target.value,
-                      });
-                      setShowSuggestions(true);
-                    }}
-                    onBlur={() =>
-                      setTimeout(() => setShowSuggestions(false), 200)
-                    }
-                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
-                    placeholder="Digite o nome da rua..."
-                  />
-
-                  {showSuggestions && streetSuggestions.length > 0 && (
-                    <ul className="absolute z-30 mt-1 max-h-44 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg">
-                      {streetSuggestions.map((item, idx) => (
-                        <li
-                          key={`${item.cep}-${idx}`}
-                          onMouseDown={() => handleSelectSuggestion(item)}
-                          className="cursor-pointer border-b border-gray-100 px-3 py-2 text-xs hover:bg-blue-50 last:border-none"
+                  <div
+                    className={selectedCity === "Outra" ? "sm:col-span-2" : ""}
+                  >
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-semibold text-gray-600">
+                        Bairro *
+                      </label>
+                      {selectedCity === "Registro" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRawNeighborhood(
+                              isManualNeighborhood ? "Centro" : "",
+                            );
+                            setIsManualNeighborhood(!isManualNeighborhood);
+                          }}
+                          className="text-[11px] font-semibold text-[#1A4B9F] hover:underline"
                         >
-                          <p className="font-semibold text-gray-800">
-                            {item.logradouro}
-                          </p>
-                          <p className="text-[11px] text-gray-500">
-                            {item.bairro ? `${item.bairro} • ` : ""}CEP:{" "}
-                            {item.cep}
-                          </p>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
+                          {isManualNeighborhood
+                            ? "Escolher da lista"
+                            : "Digitar outro bairro"}
+                        </button>
+                      )}
+                    </div>
+                    {selectedCity === "Registro" && !isManualNeighborhood ? (
+                      <select
+                        required
+                        value={rawNeighborhood}
+                        onChange={(e) => setRawNeighborhood(e.target.value)}
+                        className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-base sm:text-sm"
+                      >
+                        {BAIRROS_REGISTRO.map((bairro) => (
+                          <option key={bairro} value={bairro}>
+                            {bairro}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        required
+                        type="text"
+                        value={rawNeighborhood}
+                        onChange={(e) => setRawNeighborhood(e.target.value)}
+                        className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-base sm:text-sm"
+                        placeholder={`Digite o bairro em ${activeCityName}`}
+                      />
+                    )}
+                  </div>
                 </div>
+
+                <div className="grid grid-cols-3 gap-3 sm:gap-4">
+                  <div className="col-span-2 relative">
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      {isRural
+                        ? "Rua / Estrada (opcional)"
+                        : "Rua / Logradouro *"}
+                    </label>
+                    <input
+                      required={!isRural}
+                      type="text"
+                      value={newCustomer.street}
+                      onChange={(e) => {
+                        setNewCustomer({
+                          ...newCustomer,
+                          street: e.target.value,
+                        });
+                        setShowSuggestions(true);
+                      }}
+                      onBlur={() =>
+                        setTimeout(() => setShowSuggestions(false), 200)
+                      }
+                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-base sm:text-sm"
+                      placeholder="Digite o nome da rua..."
+                    />
+
+                    {showSuggestions && streetSuggestions.length > 0 && (
+                      <ul className="absolute z-30 mt-1 max-h-44 w-full overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg">
+                        {streetSuggestions.map((item, idx) => (
+                          <li
+                            key={`${item.cep}-${idx}`}
+                            onMouseDown={() => handleSelectSuggestion(item)}
+                            className="cursor-pointer border-b border-gray-100 px-3 py-2 text-xs hover:bg-blue-50 last:border-none"
+                          >
+                            <p className="font-semibold text-gray-800">
+                              {item.logradouro}
+                            </p>
+                            <p className="text-[11px] text-gray-500">
+                              {item.bairro ? `${item.bairro} • ` : ""}CEP:{" "}
+                              {item.cep}
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      {isRural ? "Número (opc.)" : "Número *"}
+                    </label>
+                    <input
+                      required={!isRural}
+                      type="text"
+                      value={newCustomer.number}
+                      onChange={(e) =>
+                        setNewCustomer({
+                          ...newCustomer,
+                          number: e.target.value,
+                        })
+                      }
+                      className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-base sm:text-sm"
+                      placeholder="Ex: 123"
+                    />
+                  </div>
+                </div>
+
                 <div>
                   <label className="block text-xs font-semibold text-gray-600 mb-1">
-                    {isRural ? "Número (opc.)" : "Número *"}
+                    {isRural
+                      ? "Como chegar / referência (ajuda o motorista na 1ª vez)"
+                      : "Ponto de Referência (opcional)"}
                   </label>
                   <input
-                    required={!isRural}
                     type="text"
-                    value={newCustomer.number}
+                    value={newCustomer.reference}
                     onChange={(e) =>
-                      setNewCustomer({ ...newCustomer, number: e.target.value })
+                      setNewCustomer({
+                        ...newCustomer,
+                        reference: e.target.value,
+                      })
                     }
-                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
-                    placeholder="Ex: 123"
+                    className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-base sm:text-sm"
+                    placeholder={
+                      isRural
+                        ? "Ex: Estrada do Rocio, km 3, porteira verde depois da igreja"
+                        : "Ex: Próximo à praça, portão azul..."
+                    }
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">
-                  {isRural
-                    ? "Como chegar / referência (ajuda o motorista na 1ª vez)"
-                    : "Ponto de Referência (opcional)"}
-                </label>
-                <input
-                  type="text"
-                  value={newCustomer.reference}
-                  onChange={(e) =>
-                    setNewCustomer({
-                      ...newCustomer,
-                      reference: e.target.value,
-                    })
-                  }
-                  className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] text-sm"
-                  placeholder={
-                    isRural
-                      ? "Ex: Estrada do Rocio, km 3, porteira verde depois da igreja"
-                      : "Ex: Próximo à praça, portão azul..."
-                  }
-                />
+              <div className="p-4 border-t border-gray-100 bg-white shrink-0 flex gap-2">
+                <button
+                  type="button"
+                  onClick={resetCustomerModal}
+                  disabled={loadingCustomer}
+                  className="px-4 py-3 rounded-lg border border-gray-300 text-sm font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={loadingCustomer}
+                  className="flex-1 bg-[#1A4B9F] text-white font-bold text-sm py-3 rounded-lg shadow-sm hover:bg-blue-800 active:bg-blue-900 transition-colors disabled:opacity-50"
+                >
+                  {loadingCustomer
+                    ? "Salvando..."
+                    : editingCustomerId
+                      ? "Salvar alterações"
+                      : "Salvar e Selecionar"}
+                </button>
               </div>
-
-              <button
-                type="submit"
-                disabled={loadingCustomer}
-                className="w-full bg-[#1A4B9F] text-white font-bold text-sm py-3 mt-2 rounded-lg shadow-sm hover:bg-blue-800 active:bg-blue-900 transition-colors disabled:opacity-50"
-              >
-                {loadingCustomer ? "Salvando..." : "Salvar e Selecionar"}
-              </button>
             </form>
           </div>
         </div>
