@@ -23,11 +23,21 @@ import {
   AlertTriangle,
   CalendarClock,
   Car,
+  ClipboardList,
 } from "lucide-react";
 import { PaymentChips } from "../../components/ui/PaymentBadges";
 import { formatBRL, parseMoney } from "../../utils/money";
 
 type OrderOrigin = "STORE" | "DELIVERY";
+type FormMode = "DELIVERY" | "TASK";
+type ActiveTab = "PENDING" | "IN_TRANSIT" | "TASKS" | "CANCELED";
+
+const TASK_PRESETS = [
+  "Buscar galão de água",
+  "Abastecer veículo",
+  "Buscar mercadoria",
+  "Ir ao banco / lotérica",
+];
 
 const CIDADES_VALE = [
   "Registro",
@@ -148,6 +158,23 @@ interface Delivery {
   attempts?: DeliveryAttempt[];
   customer: Customer;
   driver: User | null;
+  vehicle?: Vehicle | null;
+}
+
+interface DriverTask {
+  id: string;
+  title: string;
+  description: string | null;
+  location: string | null;
+  status: "PENDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELED";
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  canceledAt: string | null;
+  cancelReason: string | null;
+  driverId: string | null;
+  vehicleId: string | null;
+  driver: { id: string; name: string } | null;
   vehicle?: Vehicle | null;
 }
 
@@ -675,6 +702,8 @@ function CustomerSearchSelect({
 }
 
 export function Caixa() {
+  const [formMode, setFormMode] = useState<FormMode>("DELIVERY");
+
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [drivers, setDrivers] = useState<User[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
@@ -692,8 +721,25 @@ export function Caixa() {
   const [amountTouched, setAmountTouched] = useState(false);
   const [description, setDescription] = useState("");
 
+  const [tasks, setTasks] = useState<DriverTask[]>([]);
+  const [taskTitle, setTaskTitle] = useState("");
+  const [taskLocation, setTaskLocation] = useState("");
+  const [taskDescription, setTaskDescription] = useState("");
+  const [taskDriverId, setTaskDriverId] = useState("");
+  const [taskVehicleId, setTaskVehicleId] = useState("");
+  const [loadingTask, setLoadingTask] = useState(false);
+  const [editingTask, setEditingTask] = useState<DriverTask | null>(null);
+  const [savingTaskEdit, setSavingTaskEdit] = useState(false);
+  const [editTaskForm, setEditTaskForm] = useState({
+    title: "",
+    location: "",
+    description: "",
+    driverId: "",
+    vehicleId: "",
+  });
+
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
-  const [activeTab, setActiveTab] = useState("PENDING");
+  const [activeTab, setActiveTab] = useState<ActiveTab>("PENDING");
   const [originFilter, setOriginFilter] = useState<"ALL" | OrderOrigin>("ALL");
   const [loading, setLoading] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -778,6 +824,17 @@ export function Caixa() {
       }
     };
 
+    const loadTasks = async () => {
+      try {
+        const response = await axios.get(`${API_URL}/tasks`);
+        if (active && Array.isArray(response.data)) {
+          setTasks(response.data);
+        }
+      } catch (error) {
+        console.error("Erro ao buscar tarefas:", error);
+      }
+    };
+
     const loadDrivers = async () => {
       try {
         const response = await axios.get(`${API_URL}/users`);
@@ -824,11 +881,15 @@ export function Caixa() {
 
     void loadCustomers();
     void loadDeliveries();
+    void loadTasks();
     void loadDrivers();
     void loadVehicles();
 
     const interval = setInterval(() => {
-      if (!document.hidden) void loadDeliveries();
+      if (!document.hidden) {
+        void loadDeliveries();
+        void loadTasks();
+      }
     }, 12000);
     const clock = setInterval(() => setNow(Date.now()), 30000);
     const syncInterval = setInterval(() => {
@@ -838,12 +899,14 @@ export function Caixa() {
     const handleVisibilityChange = () => {
       if (!document.hidden) {
         void loadDeliveries();
+        void loadTasks();
         void loadVehicles();
       }
     };
     const handleOnline = () => {
       setIsOffline(false);
       void syncOffline();
+      void loadTasks();
       void loadVehicles();
     };
     const handleOffline = () => setIsOffline(true);
@@ -1047,6 +1110,208 @@ export function Caixa() {
       );
     } finally {
       setLoadingCustomer(false);
+    }
+  };
+
+  const resetTaskForm = () => {
+    setTaskTitle("");
+    setTaskLocation("");
+    setTaskDescription("");
+    setTaskDriverId("");
+    setTaskVehicleId("");
+  };
+
+  const handleCreateTask = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!taskTitle.trim()) {
+      return alert("Informe o que o motorista precisa fazer.");
+    }
+
+    setLoadingTask(true);
+    try {
+      const response = await axios.post(`${API_URL}/tasks`, {
+        title: taskTitle.trim(),
+        location: taskLocation.trim() || null,
+        description: taskDescription.trim() || null,
+        driverId: taskDriverId || null,
+        vehicleId: taskVehicleId || null,
+      });
+      setTasks((prev) => [...prev, response.data]);
+      resetTaskForm();
+      setActiveTab("TASKS");
+    } catch (error) {
+      const msg = axios.isAxiosError<{ error?: string }>(error)
+        ? error.response?.data?.error
+        : undefined;
+      alert(msg || "Erro ao registrar tarefa.");
+    } finally {
+      setLoadingTask(false);
+    }
+  };
+
+  const handleAssignTaskDriver = async (task: DriverTask, driverId: string) => {
+    const nextDriver = drivers.find((d) => d.id === driverId) ?? null;
+    const previous = tasks;
+    setTasks((prev) =>
+      prev.map((item) =>
+        item.id === task.id
+          ? {
+              ...item,
+              driverId: driverId || null,
+              driver: nextDriver
+                ? { id: nextDriver.id, name: nextDriver.name }
+                : null,
+              status: item.status === "IN_PROGRESS" ? "PENDING" : item.status,
+            }
+          : item,
+      ),
+    );
+    try {
+      const response = await axios.put(`${API_URL}/tasks/${task.id}`, {
+        driverId: driverId || null,
+      });
+      setTasks((prev) =>
+        prev.map((item) => (item.id === task.id ? response.data : item)),
+      );
+    } catch (error) {
+      setTasks(previous);
+      const msg = axios.isAxiosError<{ error?: string }>(error)
+        ? error.response?.data?.error
+        : undefined;
+      alert(msg || "Erro ao atribuir motorista à tarefa.");
+    }
+  };
+
+  const handleAssignTaskVehicle = async (
+    task: DriverTask,
+    vehicleId: string,
+  ) => {
+    const nextVehicle = vehicles.find((v) => v.id === vehicleId) ?? null;
+    const previous = tasks;
+    setTasks((prev) =>
+      prev.map((item) =>
+        item.id === task.id
+          ? {
+              ...item,
+              vehicleId: vehicleId || null,
+              vehicle: nextVehicle,
+            }
+          : item,
+      ),
+    );
+    try {
+      const response = await axios.put(`${API_URL}/tasks/${task.id}`, {
+        vehicleId: vehicleId || null,
+      });
+      setTasks((prev) =>
+        prev.map((item) => (item.id === task.id ? response.data : item)),
+      );
+    } catch (error) {
+      setTasks(previous);
+      const msg = axios.isAxiosError<{ error?: string }>(error)
+        ? error.response?.data?.error
+        : undefined;
+      alert(msg || "Erro ao alterar veículo da tarefa.");
+    }
+  };
+
+  const openEditTask = (task: DriverTask) => {
+    setEditingTask(task);
+    setEditTaskForm({
+      title: task.title,
+      location: task.location ?? "",
+      description: task.description ?? "",
+      driverId: task.driver?.id ?? "",
+      vehicleId: task.vehicle?.id ?? "",
+    });
+  };
+
+  const handleSaveTaskEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingTask) return;
+    if (!editTaskForm.title.trim()) {
+      return alert("Informe o título da tarefa.");
+    }
+
+    setSavingTaskEdit(true);
+    try {
+      const response = await axios.put(`${API_URL}/tasks/${editingTask.id}`, {
+        title: editTaskForm.title.trim(),
+        location: editTaskForm.location.trim() || null,
+        description: editTaskForm.description.trim() || null,
+        driverId: editTaskForm.driverId || null,
+        vehicleId: editTaskForm.vehicleId || null,
+      });
+      setTasks((prev) =>
+        prev.map((item) => (item.id === editingTask.id ? response.data : item)),
+      );
+      setEditingTask(null);
+    } catch (error) {
+      const msg = axios.isAxiosError<{ error?: string }>(error)
+        ? error.response?.data?.error
+        : undefined;
+      alert(msg || "Erro ao salvar tarefa.");
+    } finally {
+      setSavingTaskEdit(false);
+    }
+  };
+
+  const handleFinishTaskFromCashier = async (task: DriverTask) => {
+    const previous = tasks;
+    setTasks((prev) =>
+      prev.map((item) =>
+        item.id === task.id
+          ? {
+              ...item,
+              status: "COMPLETED",
+              finishedAt: new Date().toISOString(),
+            }
+          : item,
+      ),
+    );
+    try {
+      const response = await axios.put(`${API_URL}/tasks/${task.id}/finish`);
+      setTasks((prev) =>
+        prev.map((item) => (item.id === task.id ? response.data : item)),
+      );
+    } catch (error) {
+      setTasks(previous);
+      const msg = axios.isAxiosError<{ error?: string }>(error)
+        ? error.response?.data?.error
+        : undefined;
+      alert(msg || "Erro ao concluir tarefa.");
+    }
+  };
+
+  const handleCancelTask = async (task: DriverTask) => {
+    const ok = window.confirm(`Cancelar a tarefa "${task.title}"?`);
+    if (!ok) return;
+
+    const previous = tasks;
+    setTasks((prev) =>
+      prev.map((item) =>
+        item.id === task.id
+          ? {
+              ...item,
+              status: "CANCELED",
+              canceledAt: new Date().toISOString(),
+            }
+          : item,
+      ),
+    );
+    try {
+      const response = await axios.put(`${API_URL}/tasks/${task.id}/cancel`, {
+        reason: "Cancelada pelo caixa",
+      });
+      setTasks((prev) =>
+        prev.map((item) => (item.id === task.id ? response.data : item)),
+      );
+    } catch (error) {
+      setTasks(previous);
+      const msg = axios.isAxiosError<{ error?: string }>(error)
+        ? error.response?.data?.error
+        : undefined;
+      alert(msg || "Erro ao cancelar tarefa.");
     }
   };
 
@@ -1578,6 +1843,28 @@ export function Caixa() {
       return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
     });
 
+  const visibleTasks = useMemo(() => {
+    const list = tasks.filter((t) => {
+      if (t.status === "PENDING" || t.status === "IN_PROGRESS") return true;
+      return isSameDay(t.finishedAt ?? t.canceledAt ?? t.createdAt, now);
+    });
+    const statusWeight = (status: DriverTask["status"]) => {
+      if (status === "IN_PROGRESS") return 0;
+      if (status === "PENDING") return 1;
+      if (status === "COMPLETED") return 2;
+      return 3;
+    };
+    return list.sort((a, b) => {
+      const weightDiff = statusWeight(a.status) - statusWeight(b.status);
+      if (weightDiff !== 0) return weightDiff;
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
+  }, [tasks, now]);
+
+  const countOpenTasks = visibleTasks.filter(
+    (t) => t.status === "PENDING" || t.status === "IN_PROGRESS",
+  ).length;
+
   const countPending =
     originFilteredDeliveries.filter(isWaitingAssignment).length;
   const countPostponed = originFilteredDeliveries.filter(
@@ -1660,8 +1947,10 @@ export function Caixa() {
     <>
       <main className="flex flex-col lg:flex-row gap-6 h-full relative">
         <div className="w-full lg:w-5/12 bg-white rounded-xl p-5 shadow-sm border border-gray-100 flex-shrink-0 h-fit">
-          <div className="flex justify-between items-center mb-6">
-            <h2 className="text-lg font-bold text-gray-900">Nova Entrega</h2>
+          <div className="flex justify-between items-center gap-2 mb-4">
+            <h2 className="text-lg font-bold text-gray-900">
+              {formMode === "DELIVERY" ? "Nova Entrega" : "Nova Tarefa"}
+            </h2>
             {isOffline && (
               <span className="flex items-center gap-1 text-[10px] font-bold text-red-600 bg-red-50 px-2 py-1 rounded-full">
                 <WifiOff size={12} /> OFFLINE
@@ -1669,326 +1958,462 @@ export function Caixa() {
             )}
           </div>
 
-          <div className="mb-5">
-            <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
-              1. CLIENTE
-            </label>
-            <CustomerSearchSelect
-              customers={customers}
-              value={selectedCustomerId}
-              onChange={setSelectedCustomerId}
-              placeholder="Pesquisar cliente por nome ou bairro..."
-              onCreateWithName={(name) => openNewCustomerModal(name)}
-              onEditCustomer={openEditCustomerModal}
-              rightAction={
-                <button
-                  type="button"
-                  onClick={() => openNewCustomerModal()}
-                  className="bg-[#1A4B9F] text-white px-3 sm:px-4 hover:bg-blue-800 flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold transition-colors flex-shrink-0"
-                >
-                  <UserPlus size={14} className="sm:w-4 sm:h-4" />
-                  <span className="hidden sm:inline">Novo</span>
-                </button>
-              }
-            />
-          </div>
-
-          <div className="mb-5">
-            <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
-              2. ORIGEM DO PEDIDO
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setOrigin("STORE")}
-                className={`flex flex-col items-center text-center gap-1 p-3 border-2 rounded-lg transition-all ${
-                  origin === "STORE"
-                    ? "bg-teal-50 border-teal-600 text-teal-900"
-                    : "bg-white border-gray-300 text-gray-500 hover:bg-gray-50"
-                }`}
-              >
-                <Store
-                  size={20}
-                  className={
-                    origin === "STORE" ? "text-teal-600" : "text-gray-400"
-                  }
-                />
-                <span className="text-xs font-extrabold">LOJA</span>
-                <span className="text-[10px] leading-tight">
-                  Compra feita presencialmente
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setOrigin("DELIVERY")}
-                className={`flex flex-col items-center text-center gap-1 p-3 border-2 rounded-lg transition-all ${
-                  origin === "DELIVERY"
-                    ? "bg-purple-50 border-purple-600 text-purple-900"
-                    : "bg-white border-gray-300 text-gray-500 hover:bg-gray-50"
-                }`}
-              >
-                <Truck
-                  size={20}
-                  className={
-                    origin === "DELIVERY" ? "text-purple-600" : "text-gray-400"
-                  }
-                />
-                <span className="text-xs font-extrabold">DELIVERY</span>
-                <span className="text-[10px] leading-tight">
-                  Pedido pelo WhatsApp / telefone
-                </span>
-              </button>
-            </div>
-          </div>
-
-          <div className="mb-5">
-            <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
-              3. VOLUMES / CAIXAS
-            </label>
-            <div className="flex items-center gap-3">
-              <div className="flex items-center border border-gray-300 rounded-lg overflow-hidden focus-within:border-[#1A4B9F] focus-within:ring-1 focus-within:ring-[#1A4B9F]">
-                <button
-                  type="button"
-                  onClick={() => setVolume(Math.max(1, volume - 1))}
-                  className="p-3 bg-gray-50 hover:bg-gray-100 border-r border-gray-300"
-                >
-                  <Minus size={16} />
-                </button>
-                <input
-                  type="number"
-                  min="1"
-                  value={volume === 0 ? "" : volume}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === "") {
-                      setVolume(0);
-                      return;
-                    }
-                    const num = parseInt(val, 10);
-                    if (!isNaN(num)) setVolume(Math.max(1, num));
-                  }}
-                  onBlur={() => {
-                    if (!volume || volume < 1) setVolume(1);
-                  }}
-                  className="w-16 text-center font-semibold text-base text-gray-800 outline-none bg-transparent [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => setVolume(volume + 1)}
-                  className="p-3 bg-gray-50 hover:bg-gray-100 border-l border-gray-300"
-                >
-                  <Plus size={16} />
-                </button>
-              </div>
-              <div className="p-3 border border-gray-300 rounded-lg text-gray-500">
-                <Package size={20} />
-              </div>
-            </div>
-          </div>
-
-          <div className="mb-5">
-            <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
-              4. PAGAMENTO
-            </label>
-
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => handleSelectPaid(true)}
-                className={`flex flex-col items-center text-center gap-1 p-3 border-2 rounded-lg transition-all ${
-                  isPaid
-                    ? "bg-green-50 border-green-500 text-green-800"
-                    : "bg-white border-gray-300 text-gray-500 hover:bg-gray-50"
-                }`}
-              >
-                <CheckCircle2
-                  size={22}
-                  className={isPaid ? "text-green-600" : "text-gray-400"}
-                />
-                <span className="text-xs font-extrabold">JÁ FOI PAGO</span>
-                <span className="text-[10px] leading-tight">
-                  Motorista não cobra nada do cliente
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectPaid(false)}
-                className={`flex flex-col items-center text-center gap-1 p-3 border-2 rounded-lg transition-all ${
-                  !isPaid
-                    ? "bg-[#FFF3E0] border-[#E65100] text-[#9A3412]"
-                    : "bg-white border-gray-300 text-gray-500 hover:bg-gray-50"
-                }`}
-              >
-                <Banknote
-                  size={22}
-                  className={!isPaid ? "text-[#E65100]" : "text-gray-400"}
-                />
-                <span className="text-xs font-extrabold">
-                  RECEBER NA ENTREGA
-                </span>
-                <span className="text-[10px] leading-tight">
-                  Motorista cobra no destino
-                </span>
-              </button>
-            </div>
-
-            <div className="mt-4">
-              <label
-                className={`block text-xs font-bold mb-1.5 ${
-                  isPaid
-                    ? "text-green-700"
-                    : showAmountError
-                      ? "text-[#E53E3E]"
-                      : "text-[#E65100]"
-                }`}
-              >
-                {isPaid
-                  ? "Valor da entrega (R$) — já pago"
-                  : "Valor a cobrar do cliente (R$) *"}
-              </label>
-              <div
-                className={`flex items-center border-2 rounded-lg overflow-hidden ${
-                  isPaid
-                    ? "border-green-300 bg-green-50/50"
-                    : showAmountError
-                      ? "border-[#E53E3E] bg-red-50"
-                      : "border-[#E65100] bg-[#FFF3E0]/60"
-                }`}
-              >
-                <span className="pl-3 text-sm font-semibold text-gray-600">
-                  R$
-                </span>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  placeholder="0,00"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  onBlur={() => setAmountTouched(true)}
-                  className="flex-1 min-w-0 p-3 text-right outline-none bg-transparent text-base text-gray-800 font-bold"
-                />
-              </div>
-              {showAmountError && (
-                <p className="mt-1.5 text-[11px] font-semibold text-[#E53E3E]">
-                  Obrigatório: o motorista precisa saber quanto cobrar,
-                  inclusive no Pix.
-                </p>
-              )}
-            </div>
-
-            <label className="block text-[11px] font-semibold text-gray-500 mt-4 mb-2 uppercase tracking-wide">
-              {isPaid
-                ? "Forma usada no pagamento"
-                : "Forma de cobrança na entrega"}
-            </label>
-            <div className="flex gap-2">
-              {["Dinheiro", "Cartão", "Pix"].map((method) => (
-                <button
-                  key={method}
-                  type="button"
-                  onClick={() => {
-                    setPayment(method);
-                    if (method !== "Dinheiro") setChangeFor("");
-                  }}
-                  className={`flex-1 py-3 border rounded-lg text-xs font-semibold transition-all ${
-                    payment === method
-                      ? "bg-[#1A4B9F] border-[#1A4B9F] text-white"
-                      : "bg-white border-gray-300 text-gray-600 hover:bg-gray-50"
-                  }`}
-                >
-                  {method}
-                </button>
-              ))}
-            </div>
-
-            {showChangeField && (
-              <div className="mt-4 flex items-center justify-between border border-gray-300 rounded-lg overflow-hidden">
-                <span className="pl-3 text-sm font-medium text-gray-600">
-                  Troco para R$
-                </span>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  placeholder="0,00"
-                  value={changeFor}
-                  onChange={(e) => setChangeFor(e.target.value)}
-                  className="p-3 text-right outline-none text-base sm:text-sm text-gray-800 font-semibold w-1/2"
-                />
-              </div>
-            )}
-
-            <div
-              className={`mt-4 rounded-lg px-3 py-2.5 text-xs font-bold ${
-                isPaid
-                  ? "bg-green-50 text-green-800 border border-green-200"
-                  : "bg-[#FFF3E0] text-[#9A3412] border border-[#FFE0B2]"
+          <div className="grid grid-cols-2 gap-1.5 bg-gray-100 p-1 rounded-xl mb-5">
+            <button
+              type="button"
+              onClick={() => setFormMode("DELIVERY")}
+              className={`flex items-center justify-center gap-1.5 py-2.5 rounded-lg text-xs font-bold transition-all ${
+                formMode === "DELIVERY"
+                  ? "bg-white text-[#1A4B9F] shadow-sm"
+                  : "text-gray-500 hover:text-gray-700"
               }`}
             >
-              {isPaid
-                ? `PAGO${parsedAmount !== null ? ` — ${formatBRL(parsedAmount)}` : ""} · ${payment} · motorista NÃO cobra`
-                : `Motorista COBRA ${parsedAmount !== null && parsedAmount > 0 ? formatBRL(parsedAmount) : "(informe o valor)"} no ${payment}`}
-            </div>
+              <Package size={14} /> Entrega
+            </button>
+            <button
+              type="button"
+              onClick={() => setFormMode("TASK")}
+              className={`flex items-center justify-center gap-1.5 py-2.5 rounded-lg text-xs font-bold transition-all ${
+                formMode === "TASK"
+                  ? "bg-white text-[#1A4B9F] shadow-sm"
+                  : "text-gray-500 hover:text-gray-700"
+              }`}
+            >
+              <ClipboardList size={14} /> Tarefa
+            </button>
           </div>
 
-          <div className="mb-6">
-            <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide flex items-center gap-1">
-              <FileText size={12} /> 5. OBSERVAÇÃO / DESCRIÇÃO
-            </label>
-            <textarea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Ex: Entregar pelos fundos, Cuidado frágil..."
-              className="w-full border border-gray-300 rounded-lg p-3 text-base sm:text-sm outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] resize-none h-20"
-            />
-          </div>
+          {formMode === "DELIVERY" ? (
+            <>
+              <div className="mb-5">
+                <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
+                  1. CLIENTE
+                </label>
+                <CustomerSearchSelect
+                  customers={customers}
+                  value={selectedCustomerId}
+                  onChange={setSelectedCustomerId}
+                  placeholder="Pesquisar cliente por nome ou bairro..."
+                  onCreateWithName={(name) => openNewCustomerModal(name)}
+                  onEditCustomer={openEditCustomerModal}
+                  rightAction={
+                    <button
+                      type="button"
+                      onClick={() => openNewCustomerModal()}
+                      className="bg-[#1A4B9F] text-white px-3 sm:px-4 hover:bg-blue-800 flex items-center justify-center gap-1 text-[10px] sm:text-xs font-semibold transition-colors flex-shrink-0"
+                    >
+                      <UserPlus size={14} className="sm:w-4 sm:h-4" />
+                      <span className="hidden sm:inline">Novo</span>
+                    </button>
+                  }
+                />
+              </div>
 
-          <button
-            onClick={handleRegistrarPedido}
-            disabled={loading}
-            className="w-full bg-[#E53E3E] text-white font-bold text-sm py-4 rounded-lg shadow-sm hover:bg-red-700 active:bg-red-800 transition-colors disabled:opacity-50"
-          >
-            {loading ? "Registrando..." : "Registrar Pedido"}
-          </button>
+              <div className="mb-5">
+                <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
+                  2. ORIGEM DO PEDIDO
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setOrigin("STORE")}
+                    className={`flex flex-col items-center text-center gap-1 p-3 border-2 rounded-lg transition-all ${
+                      origin === "STORE"
+                        ? "bg-teal-50 border-teal-600 text-teal-900"
+                        : "bg-white border-gray-300 text-gray-500 hover:bg-gray-50"
+                    }`}
+                  >
+                    <Store
+                      size={20}
+                      className={
+                        origin === "STORE" ? "text-teal-600" : "text-gray-400"
+                      }
+                    />
+                    <span className="text-xs font-extrabold">LOJA</span>
+                    <span className="text-[10px] leading-tight">
+                      Compra feita presencialmente
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOrigin("DELIVERY")}
+                    className={`flex flex-col items-center text-center gap-1 p-3 border-2 rounded-lg transition-all ${
+                      origin === "DELIVERY"
+                        ? "bg-purple-50 border-purple-600 text-purple-900"
+                        : "bg-white border-gray-300 text-gray-500 hover:bg-gray-50"
+                    }`}
+                  >
+                    <Truck
+                      size={20}
+                      className={
+                        origin === "DELIVERY"
+                          ? "text-purple-600"
+                          : "text-gray-400"
+                      }
+                    />
+                    <span className="text-xs font-extrabold">DELIVERY</span>
+                    <span className="text-[10px] leading-tight">
+                      Pedido pelo WhatsApp / telefone
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="mb-5">
+                <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
+                  3. VOLUMES / CAIXAS
+                </label>
+                <div className="flex items-center gap-3">
+                  <div className="flex items-center border border-gray-300 rounded-lg overflow-hidden focus-within:border-[#1A4B9F] focus-within:ring-1 focus-within:ring-[#1A4B9F]">
+                    <button
+                      type="button"
+                      onClick={() => setVolume(Math.max(1, volume - 1))}
+                      className="p-3 bg-gray-50 hover:bg-gray-100 border-r border-gray-300"
+                    >
+                      <Minus size={16} />
+                    </button>
+                    <input
+                      type="number"
+                      min="1"
+                      value={volume === 0 ? "" : volume}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === "") {
+                          setVolume(0);
+                          return;
+                        }
+                        const num = parseInt(val, 10);
+                        if (!isNaN(num)) setVolume(Math.max(1, num));
+                      }}
+                      onBlur={() => {
+                        if (!volume || volume < 1) setVolume(1);
+                      }}
+                      className="w-16 text-center font-semibold text-base text-gray-800 outline-none bg-transparent [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setVolume(volume + 1)}
+                      className="p-3 bg-gray-50 hover:bg-gray-100 border-l border-gray-300"
+                    >
+                      <Plus size={16} />
+                    </button>
+                  </div>
+                  <div className="p-3 border border-gray-300 rounded-lg text-gray-500">
+                    <Package size={20} />
+                  </div>
+                </div>
+              </div>
+
+              <div className="mb-5">
+                <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
+                  4. PAGAMENTO
+                </label>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPaid(true)}
+                    className={`flex flex-col items-center text-center gap-1 p-3 border-2 rounded-lg transition-all ${
+                      isPaid
+                        ? "bg-green-50 border-green-500 text-green-800"
+                        : "bg-white border-gray-300 text-gray-500 hover:bg-gray-50"
+                    }`}
+                  >
+                    <CheckCircle2
+                      size={22}
+                      className={isPaid ? "text-green-600" : "text-gray-400"}
+                    />
+                    <span className="text-xs font-extrabold">JÁ FOI PAGO</span>
+                    <span className="text-[10px] leading-tight">
+                      Motorista não cobra nada do cliente
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPaid(false)}
+                    className={`flex flex-col items-center text-center gap-1 p-3 border-2 rounded-lg transition-all ${
+                      !isPaid
+                        ? "bg-[#FFF3E0] border-[#E65100] text-[#9A3412]"
+                        : "bg-white border-gray-300 text-gray-500 hover:bg-gray-50"
+                    }`}
+                  >
+                    <Banknote
+                      size={22}
+                      className={!isPaid ? "text-[#E65100]" : "text-gray-400"}
+                    />
+                    <span className="text-xs font-extrabold">
+                      RECEBER NA ENTREGA
+                    </span>
+                    <span className="text-[10px] leading-tight">
+                      Motorista cobra no destino
+                    </span>
+                  </button>
+                </div>
+
+                <div className="mt-4">
+                  <label
+                    className={`block text-xs font-bold mb-1.5 ${
+                      isPaid
+                        ? "text-green-700"
+                        : showAmountError
+                          ? "text-[#E53E3E]"
+                          : "text-[#E65100]"
+                    }`}
+                  >
+                    {isPaid
+                      ? "Valor da entrega (R$) — já pago"
+                      : "Valor a cobrar do cliente (R$) *"}
+                  </label>
+                  <div
+                    className={`flex items-center border-2 rounded-lg overflow-hidden ${
+                      isPaid
+                        ? "border-green-300 bg-green-50/50"
+                        : showAmountError
+                          ? "border-[#E53E3E] bg-red-50"
+                          : "border-[#E65100] bg-[#FFF3E0]/60"
+                    }`}
+                  >
+                    <span className="pl-3 text-sm font-semibold text-gray-600">
+                      R$
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0,00"
+                      value={amount}
+                      onChange={(e) => setAmount(e.target.value)}
+                      onBlur={() => setAmountTouched(true)}
+                      className="flex-1 min-w-0 p-3 text-right outline-none bg-transparent text-base text-gray-800 font-bold"
+                    />
+                  </div>
+                  {showAmountError && (
+                    <p className="mt-1.5 text-[11px] font-semibold text-[#E53E3E]">
+                      Obrigatório: o motorista precisa saber quanto cobrar,
+                      inclusive no Pix.
+                    </p>
+                  )}
+                </div>
+
+                <label className="block text-[11px] font-semibold text-gray-500 mt-4 mb-2 uppercase tracking-wide">
+                  {isPaid
+                    ? "Forma usada no pagamento"
+                    : "Forma de cobrança na entrega"}
+                </label>
+                <div className="flex gap-2">
+                  {["Dinheiro", "Cartão", "Pix"].map((method) => (
+                    <button
+                      key={method}
+                      type="button"
+                      onClick={() => {
+                        setPayment(method);
+                        if (method !== "Dinheiro") setChangeFor("");
+                      }}
+                      className={`flex-1 py-3 border rounded-lg text-xs font-semibold transition-all ${
+                        payment === method
+                          ? "bg-[#1A4B9F] border-[#1A4B9F] text-white"
+                          : "bg-white border-gray-300 text-gray-600 hover:bg-gray-50"
+                      }`}
+                    >
+                      {method}
+                    </button>
+                  ))}
+                </div>
+
+                {showChangeField && (
+                  <div className="mt-4 flex items-center justify-between border border-gray-300 rounded-lg overflow-hidden">
+                    <span className="pl-3 text-sm font-medium text-gray-600">
+                      Troco para R$
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0,00"
+                      value={changeFor}
+                      onChange={(e) => setChangeFor(e.target.value)}
+                      className="p-3 text-right outline-none text-base sm:text-sm text-gray-800 font-semibold w-1/2"
+                    />
+                  </div>
+                )}
+
+                <div
+                  className={`mt-4 rounded-lg px-3 py-2.5 text-xs font-bold ${
+                    isPaid
+                      ? "bg-green-50 text-green-800 border border-green-200"
+                      : "bg-[#FFF3E0] text-[#9A3412] border border-[#FFE0B2]"
+                  }`}
+                >
+                  {isPaid
+                    ? `PAGO${parsedAmount !== null ? ` — ${formatBRL(parsedAmount)}` : ""} · ${payment} · motorista NÃO cobra`
+                    : `Motorista COBRA ${parsedAmount !== null && parsedAmount > 0 ? formatBRL(parsedAmount) : "(informe o valor)"} no ${payment}`}
+                </div>
+              </div>
+
+              <div className="mb-6">
+                <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide flex items-center gap-1">
+                  <FileText size={12} /> 5. OBSERVAÇÃO / DESCRIÇÃO
+                </label>
+                <textarea
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Ex: Entregar pelos fundos, Cuidado frágil..."
+                  className="w-full border border-gray-300 rounded-lg p-3 text-base sm:text-sm outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] resize-none h-20"
+                />
+              </div>
+
+              <button
+                onClick={handleRegistrarPedido}
+                disabled={loading}
+                className="w-full bg-[#E53E3E] text-white font-bold text-sm py-4 rounded-lg shadow-sm hover:bg-red-700 active:bg-red-800 transition-colors disabled:opacity-50"
+              >
+                {loading ? "Registrando..." : "Registrar Pedido"}
+              </button>
+            </>
+          ) : (
+            <form onSubmit={handleCreateTask} className="space-y-4">
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
+                  1. O QUE PRECISA SER FEITO *
+                </label>
+                <input
+                  required
+                  type="text"
+                  value={taskTitle}
+                  onChange={(e) => setTaskTitle(e.target.value)}
+                  placeholder="Ex: Buscar galão de água, puxar mercadoria..."
+                  className="w-full border border-gray-300 rounded-lg p-3 text-base sm:text-sm outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F]"
+                />
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {TASK_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setTaskTitle(preset)}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                        taskTitle === preset
+                          ? "bg-blue-50 border-[#1A4B9F] text-[#1A4B9F]"
+                          : "bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100"
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
+                  2. LOCAL / DESTINO (OPCIONAL)
+                </label>
+                <input
+                  type="text"
+                  value={taskLocation}
+                  onChange={(e) => setTaskLocation(e.target.value)}
+                  placeholder="Ex: Distribuidora de água, Posto Centro..."
+                  className="w-full border border-gray-300 rounded-lg p-3 text-base sm:text-sm outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F]"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
+                    3. MOTORISTA (OPCIONAL)
+                  </label>
+                  <select
+                    value={taskDriverId}
+                    onChange={(e) => setTaskDriverId(e.target.value)}
+                    className="w-full border border-gray-300 rounded-lg p-3 bg-white text-base sm:text-sm outline-none focus:border-[#1A4B9F]"
+                  >
+                    <option value="">Definir depois</option>
+                    {drivers.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
+                    4. VEÍCULO (OPCIONAL)
+                  </label>
+                  <select
+                    value={taskVehicleId}
+                    onChange={(e) => setTaskVehicleId(e.target.value)}
+                    className="w-full border border-gray-300 rounded-lg p-3 bg-white text-base sm:text-sm outline-none focus:border-[#1A4B9F]"
+                  >
+                    <option value="">Sem veículo</option>
+                    {vehicles.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {formatVehicleOption(v)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide flex items-center gap-1">
+                  <FileText size={12} /> 5. DETALHES (OPCIONAL)
+                </label>
+                <textarea
+                  value={taskDescription}
+                  onChange={(e) => setTaskDescription(e.target.value)}
+                  placeholder="Ex: Trazer 5 galões cheios e levar os vazios..."
+                  className="w-full border border-gray-300 rounded-lg p-3 text-base sm:text-sm outline-none focus:border-[#1A4B9F] focus:ring-1 focus:ring-[#1A4B9F] resize-none h-24"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={loadingTask}
+                className="w-full bg-[#1A4B9F] text-white font-bold text-sm py-4 rounded-lg shadow-sm hover:bg-blue-800 active:bg-blue-900 transition-colors disabled:opacity-50"
+              >
+                {loadingTask ? "Registrando..." : "Registrar Tarefa"}
+              </button>
+            </form>
+          )}
         </div>
 
         <div className="w-full lg:w-7/12 bg-white rounded-xl p-5 shadow-sm border border-gray-100 flex flex-col min-h-[60vh] lg:h-[80vh]">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pl-1">
             <h2 className="text-lg font-bold text-gray-900">Despacho do Dia</h2>
-            <div className="flex items-center gap-1.5 bg-gray-100 p-1 rounded-lg">
-              <button
-                type="button"
-                onClick={() => setOriginFilter("ALL")}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
-                  originFilter === "ALL"
-                    ? "bg-white text-gray-800 shadow-sm"
-                    : "text-gray-500 hover:text-gray-700"
-                }`}
-              >
-                Todos ({countAllOrigins})
-              </button>
-              <button
-                type="button"
-                onClick={() => setOriginFilter("STORE")}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
-                  originFilter === "STORE"
-                    ? "bg-teal-600 text-white shadow-sm"
-                    : "text-teal-700 hover:bg-teal-50"
-                }`}
-              >
-                <Store size={11} /> Loja ({countStoreOrigin})
-              </button>
-              <button
-                type="button"
-                onClick={() => setOriginFilter("DELIVERY")}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
-                  originFilter === "DELIVERY"
-                    ? "bg-purple-600 text-white shadow-sm"
-                    : "text-purple-700 hover:bg-purple-50"
-                }`}
-              >
-                <Truck size={11} /> Delivery ({countDeliveryOrigin})
-              </button>
-            </div>
+            {activeTab !== "TASKS" && (
+              <div className="flex items-center gap-1.5 bg-gray-100 p-1 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setOriginFilter("ALL")}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                    originFilter === "ALL"
+                      ? "bg-white text-gray-800 shadow-sm"
+                      : "text-gray-500 hover:text-gray-700"
+                  }`}
+                >
+                  Todos ({countAllOrigins})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOriginFilter("STORE")}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                    originFilter === "STORE"
+                      ? "bg-teal-600 text-white shadow-sm"
+                      : "text-teal-700 hover:bg-teal-50"
+                  }`}
+                >
+                  <Store size={11} /> Loja ({countStoreOrigin})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOriginFilter("DELIVERY")}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                    originFilter === "DELIVERY"
+                      ? "bg-purple-600 text-white shadow-sm"
+                      : "text-purple-700 hover:bg-purple-50"
+                  }`}
+                >
+                  <Truck size={11} /> Delivery ({countDeliveryOrigin})
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="mb-4">
@@ -2155,10 +2580,10 @@ export function Caixa() {
             )}
           </div>
 
-          <div className="flex gap-2 mb-4 border-b border-gray-200">
+          <div className="flex gap-1 sm:gap-2 mb-4 border-b border-gray-200 overflow-x-auto">
             <button
               onClick={() => setActiveTab("PENDING")}
-              className={`flex-1 pb-3 text-xs font-semibold border-b-2 transition-colors flex items-center justify-center gap-1.5 ${
+              className={`flex-1 min-w-fit px-2 pb-3 text-xs font-semibold border-b-2 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap ${
                 activeTab === "PENDING"
                   ? "border-[#1A4B9F] text-[#1A4B9F]"
                   : "border-transparent text-gray-400 hover:text-gray-600"
@@ -2173,7 +2598,7 @@ export function Caixa() {
             </button>
             <button
               onClick={() => setActiveTab("IN_TRANSIT")}
-              className={`flex-1 pb-3 text-xs font-semibold border-b-2 transition-colors ${
+              className={`flex-1 min-w-fit px-2 pb-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
                 activeTab === "IN_TRANSIT"
                   ? "border-[#1A4B9F] text-[#1A4B9F]"
                   : "border-transparent text-gray-400 hover:text-gray-600"
@@ -2182,8 +2607,19 @@ export function Caixa() {
               Em Rota ({countTransit})
             </button>
             <button
+              onClick={() => setActiveTab("TASKS")}
+              className={`flex-1 min-w-fit px-2 pb-3 text-xs font-semibold border-b-2 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                activeTab === "TASKS"
+                  ? "border-[#1A4B9F] text-[#1A4B9F]"
+                  : "border-transparent text-gray-400 hover:text-gray-600"
+              }`}
+            >
+              <ClipboardList size={13} />
+              <span>Tarefas ({countOpenTasks})</span>
+            </button>
+            <button
               onClick={() => setActiveTab("CANCELED")}
-              className={`flex-1 pb-3 text-xs font-semibold border-b-2 transition-colors ${
+              className={`flex-1 min-w-fit px-2 pb-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
                 activeTab === "CANCELED"
                   ? "border-[#E53E3E] text-[#E53E3E]"
                   : "border-transparent text-gray-400 hover:text-gray-600"
@@ -2204,399 +2640,719 @@ export function Caixa() {
             </div>
           )}
 
-          <div className="flex-1 overflow-y-auto pr-1 space-y-3">
-            {filteredDeliveries.length === 0 ? (
-              <p className="text-center text-gray-400 text-sm mt-10">
-                Nenhuma entrega nesta aba.
-              </p>
-            ) : (
-              filteredDeliveries.map((delivery) => {
-                const dayInfo = getDeliveryDayInfo(delivery.createdAt, now);
-                const deliveryOrigin = getOrderOrigin(delivery.origin);
-                const postponeAttempts = [...(delivery.attempts ?? [])]
-                  .filter((a) => a.action === "POSTPONED")
-                  .sort(
-                    (a, b) =>
-                      new Date(b.createdAt).getTime() -
-                      new Date(a.createdAt).getTime(),
+          {activeTab === "TASKS" ? (
+            <div className="flex-1 overflow-y-auto pr-1 space-y-3">
+              {visibleTasks.length === 0 ? (
+                <div className="text-center py-10 space-y-3">
+                  <p className="text-gray-400 text-sm">
+                    Nenhuma tarefa registrada hoje.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setFormMode("TASK")}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1A4B9F] bg-blue-50 hover:bg-blue-100 px-3.5 py-2 rounded-lg transition-colors"
+                  >
+                    <Plus size={14} /> Cadastrar nova tarefa
+                  </button>
+                </div>
+              ) : (
+                visibleTasks.map((task) => {
+                  const isClosed =
+                    task.status === "COMPLETED" || task.status === "CANCELED";
+                  const statusBadge =
+                    task.status === "IN_PROGRESS"
+                      ? {
+                          label: "Em andamento",
+                          cls: "bg-[#1A4B9F] text-white",
+                        }
+                      : task.status === "COMPLETED"
+                        ? {
+                            label: `Concluída às ${formatClock(task.finishedAt)}`,
+                            cls: "bg-emerald-50 text-emerald-700 border border-emerald-200",
+                          }
+                        : task.status === "CANCELED"
+                          ? {
+                              label: "Cancelada",
+                              cls: "bg-red-50 text-red-700 border border-red-200",
+                            }
+                          : {
+                              label: task.driver
+                                ? "Aguardando"
+                                : "Sem motorista",
+                              cls: "bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]",
+                            };
+
+                  return (
+                    <div
+                      key={task.id}
+                      className={`rounded-xl p-4 shadow-sm border ${
+                        isClosed
+                          ? "bg-gray-50/70 border-gray-200"
+                          : "bg-white border-gray-200"
+                      }`}
+                    >
+                      <div className="flex justify-between items-start gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-[#1A4B9F] border border-indigo-200">
+                              <ClipboardList size={10} /> Tarefa
+                            </span>
+                            <span
+                              className={`font-semibold px-2 py-0.5 rounded-full text-[10px] ${statusBadge.cls}`}
+                            >
+                              {statusBadge.label}
+                            </span>
+                          </div>
+                          <h3 className="text-sm font-bold text-gray-900 mt-2">
+                            {task.title}
+                          </h3>
+                          {task.location && (
+                            <p className="text-xs text-gray-600 flex items-center gap-1 mt-1">
+                              <MapPin
+                                size={12}
+                                className="text-[#E53E3E] shrink-0"
+                              />
+                              <span>{task.location}</span>
+                            </p>
+                          )}
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-gray-400 text-[10px]">
+                            # {task.id.substring(0, 5)}
+                          </p>
+                          <p className="text-gray-800 font-bold text-xs flex items-center justify-end gap-1 mt-0.5">
+                            <Clock size={12} className="text-[#1A4B9F]" />{" "}
+                            {formatOrderTime(task.createdAt, now)}
+                          </p>
+                        </div>
+                      </div>
+
+                      {task.description && (
+                        <div className="bg-gray-50 border border-gray-100 p-2 rounded my-2.5">
+                          <p className="text-xs text-gray-600">
+                            <span className="font-bold">Detalhes:</span>{" "}
+                            {task.description}
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2 mt-2.5 flex-wrap">
+                        {task.driver && (
+                          <span className="text-white font-medium bg-[#E65100] px-2 py-1 rounded-full text-[10px]">
+                            Mot. {task.driver.name.split(" ")[0]}
+                          </span>
+                        )}
+                        {task.vehicle && (
+                          <span className="inline-flex items-center gap-1 font-bold bg-slate-100 text-slate-700 border border-slate-200 px-2 py-1 rounded-full text-[10px]">
+                            <Car size={11} />{" "}
+                            {formatVehicleOption(task.vehicle)}
+                          </span>
+                        )}
+                        {task.startedAt && task.status === "IN_PROGRESS" && (
+                          <span className="text-[10px] font-semibold text-[#1A4B9F] bg-blue-50 px-2 py-1 rounded-full">
+                            Iniciada às {formatClock(task.startedAt)}
+                          </span>
+                        )}
+                      </div>
+
+                      {!isClosed && (
+                        <div className="mt-3 pt-3 border-t border-gray-100 flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => openEditTask(task)}
+                            className="flex items-center gap-1 text-[11px] font-semibold text-[#1A4B9F] bg-blue-50 hover:bg-blue-100 px-2.5 py-1.5 rounded-md transition-colors"
+                          >
+                            <Pencil size={12} /> Editar
+                          </button>
+
+                          <select
+                            value={task.driver?.id ?? ""}
+                            onChange={(e) =>
+                              handleAssignTaskDriver(task, e.target.value)
+                            }
+                            className="text-[11px] font-semibold text-gray-700 border border-gray-300 rounded-md px-2 py-1.5 bg-white outline-none focus:border-[#1A4B9F]"
+                          >
+                            <option value="">Sem motorista</option>
+                            {drivers.map((driver) => (
+                              <option key={driver.id} value={driver.id}>
+                                Mot.: {driver.name.split(" ")[0]}
+                              </option>
+                            ))}
+                          </select>
+
+                          <select
+                            value={task.vehicle?.id ?? ""}
+                            onChange={(e) =>
+                              handleAssignTaskVehicle(task, e.target.value)
+                            }
+                            className="text-[11px] font-semibold text-gray-700 border border-gray-300 rounded-md px-2 py-1.5 bg-white outline-none focus:border-[#1A4B9F]"
+                          >
+                            <option value="">Sem veículo</option>
+                            {vehicles.map((v) => (
+                              <option key={v.id} value={v.id}>
+                                {formatVehicleOption(v)}
+                              </option>
+                            ))}
+                          </select>
+
+                          <button
+                            type="button"
+                            onClick={() => handleFinishTaskFromCashier(task)}
+                            className="flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 rounded-md transition-colors"
+                          >
+                            <CheckCircle2 size={12} /> Concluir
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleCancelTask(task)}
+                            className="ml-auto flex items-center gap-1 text-[11px] font-semibold text-[#E53E3E] bg-red-50 hover:bg-red-100 px-2.5 py-1.5 rounded-md transition-colors"
+                          >
+                            <Ban size={12} /> Cancelar
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   );
-                const lastPostpone = postponeAttempts[0] ?? null;
-                const lastAttemptDriver =
-                  lastPostpone?.driver ??
-                  [...(delivery.attempts ?? [])]
-                    .filter((a) => a.driver)
+                })
+              )}
+            </div>
+          ) : (
+            <div className="flex-1 overflow-y-auto pr-1 space-y-3">
+              {filteredDeliveries.length === 0 ? (
+                <p className="text-center text-gray-400 text-sm mt-10">
+                  Nenhuma entrega nesta aba.
+                </p>
+              ) : (
+                filteredDeliveries.map((delivery) => {
+                  const dayInfo = getDeliveryDayInfo(delivery.createdAt, now);
+                  const deliveryOrigin = getOrderOrigin(delivery.origin);
+                  const postponeAttempts = [...(delivery.attempts ?? [])]
+                    .filter((a) => a.action === "POSTPONED")
                     .sort(
                       (a, b) =>
                         new Date(b.createdAt).getTime() -
                         new Date(a.createdAt).getTime(),
-                    )[0]?.driver ??
-                  null;
-                const isPostponed = delivery.status === "POSTPONED";
-                const wasPostponedBefore = postponeAttempts.length > 0;
-                const isTemp = delivery.id.startsWith("temp-");
-                const draftVehicleId =
-                  selectedVehiclesByDelivery[delivery.id] ?? "";
-                const needsAssignment =
-                  activeTab === "PENDING" && (!delivery.driver || isPostponed);
-                const cardHasInactiveVehicle =
-                  Boolean(delivery.vehicle) &&
-                  !vehicles.some((v) => v.id === delivery.vehicle?.id);
+                    );
+                  const lastPostpone = postponeAttempts[0] ?? null;
+                  const lastAttemptDriver =
+                    lastPostpone?.driver ??
+                    [...(delivery.attempts ?? [])]
+                      .filter((a) => a.driver)
+                      .sort(
+                        (a, b) =>
+                          new Date(b.createdAt).getTime() -
+                          new Date(a.createdAt).getTime(),
+                      )[0]?.driver ??
+                    null;
+                  const isPostponed = delivery.status === "POSTPONED";
+                  const wasPostponedBefore = postponeAttempts.length > 0;
+                  const isTemp = delivery.id.startsWith("temp-");
+                  const draftVehicleId =
+                    selectedVehiclesByDelivery[delivery.id] ?? "";
+                  const needsAssignment =
+                    activeTab === "PENDING" &&
+                    (!delivery.driver || isPostponed);
+                  const cardHasInactiveVehicle =
+                    Boolean(delivery.vehicle) &&
+                    !vehicles.some((v) => v.id === delivery.vehicle?.id);
 
-                let tagColorClass = "";
-                let tagText = "";
-                if (delivery.status === "CANCELED") {
-                  tagColorClass =
-                    "bg-red-50 text-red-700 border border-red-200";
-                  tagText = "Cancelada";
-                } else if (isPostponed) {
-                  tagColorClass =
-                    "bg-orange-100 text-orange-800 border border-orange-300";
-                  tagText =
-                    postponeAttempts.length > 1
-                      ? `Adiada (${postponeAttempts.length}ª tentativa)`
-                      : "Adiada";
-                } else if (delivery.status === "DELIVERED") {
-                  tagColorClass = "bg-[#008A2E] text-white";
-                  tagText = `Entregue às ${new Date(
-                    delivery.finishedAt!,
-                  ).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}`;
-                } else if (
-                  delivery.status === "IN_TRANSIT" &&
-                  delivery.startedAt
-                ) {
-                  tagColorClass = "bg-[#1A4B9F] text-white";
-                  tagText = "Em rota";
-                } else if (delivery.status === "IN_TRANSIT") {
-                  tagColorClass =
-                    "bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]";
-                  tagText = "Aguardando saída";
-                }
+                  let tagColorClass = "";
+                  let tagText = "";
+                  if (delivery.status === "CANCELED") {
+                    tagColorClass =
+                      "bg-red-50 text-red-700 border border-red-200";
+                    tagText = "Cancelada";
+                  } else if (isPostponed) {
+                    tagColorClass =
+                      "bg-orange-100 text-orange-800 border border-orange-300";
+                    tagText =
+                      postponeAttempts.length > 1
+                        ? `Adiada (${postponeAttempts.length}ª tentativa)`
+                        : "Adiada";
+                  } else if (delivery.status === "DELIVERED") {
+                    tagColorClass = "bg-[#008A2E] text-white";
+                    tagText = `Entregue às ${new Date(
+                      delivery.finishedAt!,
+                    ).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}`;
+                  } else if (
+                    delivery.status === "IN_TRANSIT" &&
+                    delivery.startedAt
+                  ) {
+                    tagColorClass = "bg-[#1A4B9F] text-white";
+                    tagText = "Em rota";
+                  } else if (delivery.status === "IN_TRANSIT") {
+                    tagColorClass =
+                      "bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]";
+                    tagText = "Aguardando saída";
+                  }
 
-                return (
-                  <div
-                    key={delivery.id}
-                    className={`rounded-xl p-4 shadow-sm border ${
-                      isPostponed
-                        ? "bg-orange-50/40 border-orange-300"
-                        : dayInfo.isPreviousDay &&
-                            delivery.status !== "CANCELED"
-                          ? "bg-amber-50/40 border-2 border-amber-400"
-                          : "bg-white border-gray-200"
-                    }`}
-                  >
-                    {dayInfo.isPreviousDay &&
-                      dayInfo.bannerLabel &&
-                      delivery.status !== "CANCELED" && (
-                        <div className="mb-3 flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-100 px-3 py-2 text-xs font-extrabold text-amber-900">
-                          <CalendarClock
-                            size={14}
-                            className="shrink-0 text-amber-800"
-                          />
-                          <span>{dayInfo.bannerLabel}</span>
-                        </div>
-                      )}
-
-                    <div className="flex justify-between items-start mb-2">
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h3 className="text-[#1A4B9F] font-bold text-sm uppercase">
-                            {delivery.customer.name}
-                          </h3>
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                              deliveryOrigin === "DELIVERY"
-                                ? "bg-purple-50 text-purple-700 border-purple-200"
-                                : "bg-teal-50 text-teal-700 border-teal-200"
-                            }`}
-                          >
-                            {deliveryOrigin === "DELIVERY" ? (
-                              <>
-                                <Truck size={10} /> Delivery
-                              </>
-                            ) : (
-                              <>
-                                <Store size={10} /> Loja
-                              </>
-                            )}
-                          </span>
-                          {!isPostponed && wasPostponedBefore && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-800 border border-orange-200">
-                              <AlertTriangle size={10} /> Reentrega
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-gray-800 text-xs mt-1">
-                          {formatStreet(delivery.customer)}
-                          {delivery.customer.neighborhood
-                            ? `${formatStreet(delivery.customer) ? " — " : ""}${delivery.customer.neighborhood}`
-                            : ""}
-                          {delivery.customer.isRural && (
-                            <span className="ml-1.5 inline-flex items-center gap-0.5 text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full">
-                              <Sprout size={10} /> SÍTIO
-                              {delivery.customer.latitude != null
-                                ? " · localização salva"
-                                : " · sem localização"}
-                            </span>
-                          )}
-                        </p>
-                      </div>
-                      <div className="text-right">
-                        <p className="text-gray-400 text-[10px]">
-                          {isTemp
-                            ? "Salvando..."
-                            : `# ${delivery.id.substring(0, 5)}`}
-                        </p>
-                        <p className="text-gray-800 font-bold text-xs flex items-center justify-end gap-1 mt-0.5">
-                          <Clock size={12} className="text-[#E53E3E]" />{" "}
-                          {formatOrderTime(delivery.createdAt, now)}
-                        </p>
-                      </div>
-                    </div>
-
-                    {isPostponed && lastPostpone && (
-                      <div className="bg-orange-50 border border-orange-200 rounded-lg p-2.5 my-2 space-y-1">
-                        <p className="text-xs text-orange-900 font-bold flex items-center gap-1.5">
-                          <AlertTriangle
-                            size={13}
-                            className="text-orange-600 flex-shrink-0"
-                          />
-                          <span>
-                            Entrega adiada às{" "}
-                            {formatClock(lastPostpone.createdAt)}
-                          </span>
-                        </p>
-                        {lastAttemptDriver && (
-                          <p className="text-xs text-orange-900">
-                            <span className="font-semibold">
-                              Último motorista:
-                            </span>{" "}
-                            <span className="font-bold">
-                              {lastAttemptDriver.name}
-                            </span>
-                          </p>
+                  return (
+                    <div
+                      key={delivery.id}
+                      className={`rounded-xl p-4 shadow-sm border ${
+                        isPostponed
+                          ? "bg-orange-50/40 border-orange-300"
+                          : dayInfo.isPreviousDay &&
+                              delivery.status !== "CANCELED"
+                            ? "bg-amber-50/40 border-2 border-amber-400"
+                            : "bg-white border-gray-200"
+                      }`}
+                    >
+                      {dayInfo.isPreviousDay &&
+                        dayInfo.bannerLabel &&
+                        delivery.status !== "CANCELED" && (
+                          <div className="mb-3 flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-100 px-3 py-2 text-xs font-extrabold text-amber-900">
+                            <CalendarClock
+                              size={14}
+                              className="shrink-0 text-amber-800"
+                            />
+                            <span>{dayInfo.bannerLabel}</span>
+                          </div>
                         )}
-                        <p className="text-xs text-orange-800">
-                          <span className="font-semibold">Motivo:</span>{" "}
-                          {lastPostpone.reason}
-                        </p>
-                      </div>
-                    )}
 
-                    {delivery.status === "CANCELED" && (
-                      <div className="bg-red-50 border border-red-100 rounded-lg p-2.5 my-2 space-y-0.5">
-                        <p className="text-xs text-red-700 font-semibold">
-                          Motivo: {delivery.cancelReason || "Não informado"}
-                        </p>
-                        {(delivery.canceledBy || delivery.canceledAt) && (
-                          <p className="text-[11px] text-red-600/90">
-                            {delivery.canceledBy
-                              ? `Cancelado por ${delivery.canceledBy.name}`
-                              : "Cancelado"}
-                            {delivery.canceledAt
-                              ? ` às ${formatClock(delivery.canceledAt)}`
-                              : ""}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                    {delivery.description && (
-                      <div className="bg-gray-50 border border-gray-100 p-2 rounded my-2">
-                        <p className="text-xs text-gray-600 font-medium">
-                          <span className="font-bold">Obs:</span>{" "}
-                          {delivery.description}
-                        </p>
-                      </div>
-                    )}
-                    <div className="flex items-center gap-2 mt-3 flex-wrap">
-                      <span className="text-[#1A4B9F] font-medium bg-blue-50 px-2 py-1 rounded text-[10px] flex items-center gap-1">
-                        <Package size={12} /> {delivery.boxCount} vol.
-                      </span>
-                      <PaymentChips delivery={delivery} />
-                      {delivery.driver && (
-                        <span className="text-white font-medium bg-[#E65100] px-2 py-1 rounded-full text-[10px]">
-                          Mot. {delivery.driver.name.split(" ")[0]}
-                        </span>
-                      )}
-                      {!delivery.driver &&
-                        wasPostponedBefore &&
-                        lastAttemptDriver && (
-                          <span className="font-semibold bg-orange-100 text-orange-900 border border-orange-300 px-2 py-1 rounded-full text-[10px]">
-                            Último mot.: {lastAttemptDriver.name.split(" ")[0]}
-                          </span>
-                        )}
-                      {delivery.vehicle && (
-                        <span className="inline-flex items-center gap-1 font-bold bg-slate-100 text-slate-700 border border-slate-200 px-2 py-1 rounded-full text-[10px]">
-                          <Car size={11} />{" "}
-                          {formatVehicleOption(delivery.vehicle)}
-                        </span>
-                      )}
-                      {tagText && (
-                        <span
-                          className={`font-medium px-2 py-1 rounded-full text-[10px] ${tagColorClass}`}
-                        >
-                          {tagText}
-                        </span>
-                      )}
-                      {dayInfo.isPreviousDay && dayInfo.badgeLabel && (
-                        <span className="font-extrabold bg-amber-700 text-white px-2 py-1 rounded-full text-[10px] tracking-wide">
-                          {dayInfo.badgeLabel}
-                        </span>
-                      )}
-                    </div>
-
-                    {needsAssignment && (
-                      <div className="mt-4 space-y-2.5 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                      <div className="flex justify-between items-start mb-2">
                         <div>
-                          <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 mb-1.5">
-                            <Car size={13} className="text-slate-600" />
-                            <span>
-                              {isPostponed
-                                ? "Selecione o veículo novamente para reatribuir *"
-                                : "Selecione o veículo da entrega *"}
-                            </span>
-                          </label>
-                          {vehicles.length === 0 ? (
-                            <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-md px-2.5 py-2">
-                              Nenhum veículo ativo cadastrado. Cadastre no
-                              painel Admin.
-                            </p>
-                          ) : (
-                            <select
-                              disabled={isTemp}
-                              value={draftVehicleId}
-                              onChange={(e) =>
-                                handleSelectDraftVehicle(
-                                  delivery.id,
-                                  e.target.value,
-                                )
-                              }
-                              className={`w-full text-xs font-semibold rounded-md px-2.5 py-2 bg-white border outline-none transition-colors disabled:opacity-50 ${
-                                draftVehicleId
-                                  ? "border-slate-400 text-gray-800 focus:border-[#1A4B9F]"
-                                  : "border-amber-400 text-gray-700 focus:border-[#1A4B9F]"
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="text-[#1A4B9F] font-bold text-sm uppercase">
+                              {delivery.customer.name}
+                            </h3>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                deliveryOrigin === "DELIVERY"
+                                  ? "bg-purple-50 text-purple-700 border-purple-200"
+                                  : "bg-teal-50 text-teal-700 border-teal-200"
                               }`}
                             >
-                              <option value="">
-                                Selecione um veículo...
-                              </option>
-                              {vehicles.map((v) => (
-                                <option key={v.id} value={v.id}>
-                                  {formatVehicleOption(v)}
-                                </option>
-                              ))}
-                            </select>
-                          )}
+                              {deliveryOrigin === "DELIVERY" ? (
+                                <>
+                                  <Truck size={10} /> Delivery
+                                </>
+                              ) : (
+                                <>
+                                  <Store size={10} /> Loja
+                                </>
+                              )}
+                            </span>
+                            {!isPostponed && wasPostponedBefore && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-800 border border-orange-200">
+                                <AlertTriangle size={10} /> Reentrega
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-gray-800 text-xs mt-1">
+                            {formatStreet(delivery.customer)}
+                            {delivery.customer.neighborhood
+                              ? `${formatStreet(delivery.customer) ? " — " : ""}${delivery.customer.neighborhood}`
+                              : ""}
+                            {delivery.customer.isRural && (
+                              <span className="ml-1.5 inline-flex items-center gap-0.5 text-[9px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full">
+                                <Sprout size={10} /> SÍTIO
+                                {delivery.customer.latitude != null
+                                  ? " · localização salva"
+                                  : " · sem localização"}
+                              </span>
+                            )}
+                          </p>
                         </div>
-
-                        <div className="flex gap-2 flex-wrap">
-                          {drivers.map((driver) => {
-                            const wasLastDriver =
-                              isPostponed &&
-                              lastAttemptDriver?.id === driver.id;
-                            return (
-                              <button
-                                key={driver.id}
-                                type="button"
-                                disabled={isTemp || vehicles.length === 0}
-                                onClick={() =>
-                                  handleChangeDriver(
-                                    delivery,
-                                    driver.id,
-                                    draftVehicleId,
-                                  )
-                                }
-                                className={`flex-1 text-white text-xs font-semibold py-2 px-2 rounded transition disabled:opacity-50 ${
-                                  draftVehicleId
-                                    ? "bg-[#1A4B9F] hover:bg-blue-800"
-                                    : "bg-[#1A4B9F]/70 hover:bg-[#1A4B9F]"
-                                }`}
-                              >
-                                {isPostponed ? "Reatribuir a" : "Atribuir a"}{" "}
-                                {driver.name.split(" ")[0]}
-                                {wasLastDriver ? " (último)" : ""}
-                              </button>
-                            );
-                          })}
+                        <div className="text-right">
+                          <p className="text-gray-400 text-[10px]">
+                            {isTemp
+                              ? "Salvando..."
+                              : `# ${delivery.id.substring(0, 5)}`}
+                          </p>
+                          <p className="text-gray-800 font-bold text-xs flex items-center justify-end gap-1 mt-0.5">
+                            <Clock size={12} className="text-[#E53E3E]" />{" "}
+                            {formatOrderTime(delivery.createdAt, now)}
+                          </p>
                         </div>
                       </div>
-                    )}
 
-                    {delivery.status !== "CANCELED" && (
-                      <div className="mt-3 pt-3 border-t border-gray-100 flex items-center gap-2 flex-wrap">
-                        <button
-                          type="button"
-                          disabled={isTemp}
-                          onClick={() => openEdit(delivery)}
-                          className="flex items-center gap-1 text-[11px] font-semibold text-[#1A4B9F] bg-blue-50 hover:bg-blue-100 px-2.5 py-1.5 rounded-md transition-colors disabled:opacity-50"
-                        >
-                          <Pencil size={12} /> Editar
-                        </button>
-                        {!needsAssignment && (
-                          <>
-                            <select
-                              disabled={isTemp}
-                              value={delivery.driver?.id ?? ""}
-                              onChange={(e) =>
-                                handleChangeDriver(delivery, e.target.value)
-                              }
-                              title="Trocar motorista"
-                              className="text-[11px] font-semibold text-gray-700 border border-gray-300 rounded-md px-2 py-1.5 bg-white outline-none focus:border-[#1A4B9F] disabled:opacity-50"
-                            >
-                              <option value="">Sem motorista</option>
-                              {drivers.map((driver) => (
-                                <option key={driver.id} value={driver.id}>
-                                  Motorista: {driver.name.split(" ")[0]}
-                                </option>
-                              ))}
-                            </select>
-                            {delivery.driver && (
+                      {isPostponed && lastPostpone && (
+                        <div className="bg-orange-50 border border-orange-200 rounded-lg p-2.5 my-2 space-y-1">
+                          <p className="text-xs text-orange-900 font-bold flex items-center gap-1.5">
+                            <AlertTriangle
+                              size={13}
+                              className="text-orange-600 flex-shrink-0"
+                            />
+                            <span>
+                              Entrega adiada às{" "}
+                              {formatClock(lastPostpone.createdAt)}
+                            </span>
+                          </p>
+                          {lastAttemptDriver && (
+                            <p className="text-xs text-orange-900">
+                              <span className="font-semibold">
+                                Último motorista:
+                              </span>{" "}
+                              <span className="font-bold">
+                                {lastAttemptDriver.name}
+                              </span>
+                            </p>
+                          )}
+                          <p className="text-xs text-orange-800">
+                            <span className="font-semibold">Motivo:</span>{" "}
+                            {lastPostpone.reason}
+                          </p>
+                        </div>
+                      )}
+
+                      {delivery.status === "CANCELED" && (
+                        <div className="bg-red-50 border border-red-100 rounded-lg p-2.5 my-2 space-y-0.5">
+                          <p className="text-xs text-red-700 font-semibold">
+                            Motivo: {delivery.cancelReason || "Não informado"}
+                          </p>
+                          {(delivery.canceledBy || delivery.canceledAt) && (
+                            <p className="text-[11px] text-red-600/90">
+                              {delivery.canceledBy
+                                ? `Cancelado por ${delivery.canceledBy.name}`
+                                : "Cancelado"}
+                              {delivery.canceledAt
+                                ? ` às ${formatClock(delivery.canceledAt)}`
+                                : ""}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      {delivery.description && (
+                        <div className="bg-gray-50 border border-gray-100 p-2 rounded my-2">
+                          <p className="text-xs text-gray-600 font-medium">
+                            <span className="font-bold">Obs:</span>{" "}
+                            {delivery.description}
+                          </p>
+                        </div>
+                      )}
+                      <div className="flex items-center gap-2 mt-3 flex-wrap">
+                        <span className="text-[#1A4B9F] font-medium bg-blue-50 px-2 py-1 rounded text-[10px] flex items-center gap-1">
+                          <Package size={12} /> {delivery.boxCount} vol.
+                        </span>
+                        <PaymentChips delivery={delivery} />
+                        {delivery.driver && (
+                          <span className="text-white font-medium bg-[#E65100] px-2 py-1 rounded-full text-[10px]">
+                            Mot. {delivery.driver.name.split(" ")[0]}
+                          </span>
+                        )}
+                        {!delivery.driver &&
+                          wasPostponedBefore &&
+                          lastAttemptDriver && (
+                            <span className="font-semibold bg-orange-100 text-orange-900 border border-orange-300 px-2 py-1 rounded-full text-[10px]">
+                              Último mot.:{" "}
+                              {lastAttemptDriver.name.split(" ")[0]}
+                            </span>
+                          )}
+                        {delivery.vehicle && (
+                          <span className="inline-flex items-center gap-1 font-bold bg-slate-100 text-slate-700 border border-slate-200 px-2 py-1 rounded-full text-[10px]">
+                            <Car size={11} />{" "}
+                            {formatVehicleOption(delivery.vehicle)}
+                          </span>
+                        )}
+                        {tagText && (
+                          <span
+                            className={`font-medium px-2 py-1 rounded-full text-[10px] ${tagColorClass}`}
+                          >
+                            {tagText}
+                          </span>
+                        )}
+                        {dayInfo.isPreviousDay && dayInfo.badgeLabel && (
+                          <span className="font-extrabold bg-amber-700 text-white px-2 py-1 rounded-full text-[10px] tracking-wide">
+                            {dayInfo.badgeLabel}
+                          </span>
+                        )}
+                      </div>
+
+                      {needsAssignment && (
+                        <div className="mt-4 space-y-2.5 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                          <div>
+                            <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 mb-1.5">
+                              <Car size={13} className="text-slate-600" />
+                              <span>
+                                {isPostponed
+                                  ? "Selecione o veículo novamente para reatribuir *"
+                                  : "Selecione o veículo da entrega *"}
+                              </span>
+                            </label>
+                            {vehicles.length === 0 ? (
+                              <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-200 rounded-md px-2.5 py-2">
+                                Nenhum veículo ativo cadastrado. Cadastre no
+                                painel Admin.
+                              </p>
+                            ) : (
                               <select
                                 disabled={isTemp}
-                                value={delivery.vehicle?.id ?? ""}
+                                value={draftVehicleId}
                                 onChange={(e) =>
-                                  handleChangeVehicle(delivery, e.target.value)
+                                  handleSelectDraftVehicle(
+                                    delivery.id,
+                                    e.target.value,
+                                  )
                                 }
-                                title="Trocar veículo"
-                                className="text-[11px] font-semibold text-gray-700 border border-gray-300 rounded-md px-2 py-1.5 bg-white outline-none focus:border-[#1A4B9F] disabled:opacity-50"
+                                className={`w-full text-xs font-semibold rounded-md px-2.5 py-2 bg-white border outline-none transition-colors disabled:opacity-50 ${
+                                  draftVehicleId
+                                    ? "border-slate-400 text-gray-800 focus:border-[#1A4B9F]"
+                                    : "border-amber-400 text-gray-700 focus:border-[#1A4B9F]"
+                                }`}
                               >
-                                {!delivery.vehicle && (
-                                  <option value="">Sem veículo</option>
-                                )}
-                                {cardHasInactiveVehicle && delivery.vehicle && (
-                                  <option value={delivery.vehicle.id} disabled>
-                                    {formatVehicleOption(delivery.vehicle)}{" "}
-                                    (desativado)
-                                  </option>
-                                )}
+                                <option value="">
+                                  Selecione um veículo...
+                                </option>
                                 {vehicles.map((v) => (
                                   <option key={v.id} value={v.id}>
-                                    Veículo: {formatVehicleOption(v)}
+                                    {formatVehicleOption(v)}
                                   </option>
                                 ))}
                               </select>
                             )}
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          disabled={isTemp}
-                          onClick={() => openCancelModal(delivery)}
-                          className="ml-auto flex items-center gap-1 text-[11px] font-semibold text-[#E53E3E] bg-red-50 hover:bg-red-100 px-2.5 py-1.5 rounded-md transition-colors disabled:opacity-50"
-                        >
-                          <Ban size={12} /> Cancelar
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
+                          </div>
+
+                          <div className="flex gap-2 flex-wrap">
+                            {drivers.map((driver) => {
+                              const wasLastDriver =
+                                isPostponed &&
+                                lastAttemptDriver?.id === driver.id;
+                              return (
+                                <button
+                                  key={driver.id}
+                                  type="button"
+                                  disabled={isTemp || vehicles.length === 0}
+                                  onClick={() =>
+                                    handleChangeDriver(
+                                      delivery,
+                                      driver.id,
+                                      draftVehicleId,
+                                    )
+                                  }
+                                  className={`flex-1 text-white text-xs font-semibold py-2 px-2 rounded transition disabled:opacity-50 ${
+                                    draftVehicleId
+                                      ? "bg-[#1A4B9F] hover:bg-blue-800"
+                                      : "bg-[#1A4B9F]/70 hover:bg-[#1A4B9F]"
+                                  }`}
+                                >
+                                  {isPostponed ? "Reatribuir a" : "Atribuir a"}{" "}
+                                  {driver.name.split(" ")[0]}
+                                  {wasLastDriver ? " (último)" : ""}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {delivery.status !== "CANCELED" && (
+                        <div className="mt-3 pt-3 border-t border-gray-100 flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={isTemp}
+                            onClick={() => openEdit(delivery)}
+                            className="flex items-center gap-1 text-[11px] font-semibold text-[#1A4B9F] bg-blue-50 hover:bg-blue-100 px-2.5 py-1.5 rounded-md transition-colors disabled:opacity-50"
+                          >
+                            <Pencil size={12} /> Editar
+                          </button>
+                          {!needsAssignment && (
+                            <>
+                              <select
+                                disabled={isTemp}
+                                value={delivery.driver?.id ?? ""}
+                                onChange={(e) =>
+                                  handleChangeDriver(delivery, e.target.value)
+                                }
+                                title="Trocar motorista"
+                                className="text-[11px] font-semibold text-gray-700 border border-gray-300 rounded-md px-2 py-1.5 bg-white outline-none focus:border-[#1A4B9F] disabled:opacity-50"
+                              >
+                                <option value="">Sem motorista</option>
+                                {drivers.map((driver) => (
+                                  <option key={driver.id} value={driver.id}>
+                                    Motorista: {driver.name.split(" ")[0]}
+                                  </option>
+                                ))}
+                              </select>
+                              {delivery.driver && (
+                                <select
+                                  disabled={isTemp}
+                                  value={delivery.vehicle?.id ?? ""}
+                                  onChange={(e) =>
+                                    handleChangeVehicle(
+                                      delivery,
+                                      e.target.value,
+                                    )
+                                  }
+                                  title="Trocar veículo"
+                                  className="text-[11px] font-semibold text-gray-700 border border-gray-300 rounded-md px-2 py-1.5 bg-white outline-none focus:border-[#1A4B9F] disabled:opacity-50"
+                                >
+                                  {!delivery.vehicle && (
+                                    <option value="">Sem veículo</option>
+                                  )}
+                                  {cardHasInactiveVehicle &&
+                                    delivery.vehicle && (
+                                      <option
+                                        value={delivery.vehicle.id}
+                                        disabled
+                                      >
+                                        {formatVehicleOption(delivery.vehicle)}{" "}
+                                        (desativado)
+                                      </option>
+                                    )}
+                                  {vehicles.map((v) => (
+                                    <option key={v.id} value={v.id}>
+                                      Veículo: {formatVehicleOption(v)}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isTemp}
+                            onClick={() => openCancelModal(delivery)}
+                            className="ml-auto flex items-center gap-1 text-[11px] font-semibold text-[#E53E3E] bg-red-50 hover:bg-red-100 px-2.5 py-1.5 rounded-md transition-colors disabled:opacity-50"
+                          >
+                            <Ban size={12} /> Cancelar
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
         </div>
       </main>
+
+      {editingTask && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-t-2xl sm:rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[92dvh]">
+            <div className="bg-[#1A4B9F] text-white p-4 flex justify-between items-center shrink-0">
+              <h3 className="font-bold flex items-center gap-2">
+                <ClipboardList size={18} /> Editar tarefa #{" "}
+                {editingTask.id.substring(0, 5)}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingTask(null)}
+                className="text-blue-200 hover:text-white p-1"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveTaskEdit}
+              className="p-5 space-y-4 overflow-y-auto"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 mb-1">
+                  O que fazer *
+                </label>
+                <input
+                  required
+                  type="text"
+                  value={editTaskForm.title}
+                  onChange={(e) =>
+                    setEditTaskForm((prev) => ({
+                      ...prev,
+                      title: e.target.value,
+                    }))
+                  }
+                  className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-base sm:text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 mb-1">
+                  Local / Destino (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={editTaskForm.location}
+                  onChange={(e) =>
+                    setEditTaskForm((prev) => ({
+                      ...prev,
+                      location: e.target.value,
+                    }))
+                  }
+                  className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-base sm:text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">
+                    Motorista
+                  </label>
+                  <select
+                    value={editTaskForm.driverId}
+                    onChange={(e) =>
+                      setEditTaskForm((prev) => ({
+                        ...prev,
+                        driverId: e.target.value,
+                      }))
+                    }
+                    className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-base sm:text-sm"
+                  >
+                    <option value="">Sem motorista</option>
+                    {drivers.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">
+                    Veículo
+                  </label>
+                  <select
+                    value={editTaskForm.vehicleId}
+                    onChange={(e) =>
+                      setEditTaskForm((prev) => ({
+                        ...prev,
+                        vehicleId: e.target.value,
+                      }))
+                    }
+                    className="w-full border border-gray-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-base sm:text-sm"
+                  >
+                    <option value="">Sem veículo</option>
+                    {vehicles.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {formatVehicleOption(v)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 mb-1">
+                  Detalhes (opcional)
+                </label>
+                <textarea
+                  value={editTaskForm.description}
+                  onChange={(e) =>
+                    setEditTaskForm((prev) => ({
+                      ...prev,
+                      description: e.target.value,
+                    }))
+                  }
+                  className="w-full border border-gray-300 rounded-lg p-2.5 text-base sm:text-sm outline-none focus:border-[#1A4B9F] resize-none h-20"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingTaskEdit}
+                className="w-full bg-[#1A4B9F] text-white font-bold text-sm py-3.5 rounded-lg shadow-sm hover:bg-blue-800 transition-colors disabled:opacity-50"
+              >
+                {savingTaskEdit ? "Salvando..." : "Salvar tarefa"}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {editing && (
         <div className="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 backdrop-blur-sm">
