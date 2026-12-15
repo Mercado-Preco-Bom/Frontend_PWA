@@ -1,15 +1,61 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import { Eye, EyeOff } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff } from 'lucide-react';
 import logoImg from '../../assets/PBImagem.jpeg';
 import { getSession, saveSession } from '../../utils/auth';
+
+function getLoginErrorMessage(error: unknown): string {
+  if (!axios.isAxiosError(error)) {
+    return 'Ocorreu um erro inesperado ao entrar. Tente novamente.';
+  }
+
+  if (error.code === 'ECONNABORTED') {
+    return 'O servidor demorou para responder. Aguarde alguns segundos e tente novamente.';
+  }
+
+  if (!error.response) {
+    return 'Não foi possível conectar ao servidor. Verifique sua internet ou aguarde o sistema iniciar.';
+  }
+
+  const status = error.response.status;
+  const data = error.response.data as { error?: string; message?: string } | undefined;
+  const serverMessage =
+    typeof data?.error === 'string' && data.error.trim() !== ''
+      ? data.error.trim()
+      : typeof data?.message === 'string' && data.message.trim() !== ''
+        ? data.message.trim()
+        : null;
+
+  if (status === 400 || status === 401) {
+    return serverMessage || 'E-mail ou senha incorretos. Verifique seus dados e tente novamente.';
+  }
+
+  if (status === 403) {
+    return serverMessage || 'Acesso bloqueado. Sua conta ou mercado pode estar desativado.';
+  }
+
+  if (status === 404) {
+    return serverMessage || 'Serviço de login não encontrado. Contate o administrador.';
+  }
+
+  if (status === 429) {
+    return 'Muitas tentativas de login. Aguarde um instante antes de tentar novamente.';
+  }
+
+  if (status >= 500) {
+    return serverMessage || 'Erro interno no servidor. Tente novamente em alguns instantes.';
+  }
+
+  return serverMessage || 'Não foi possível fazer login. Verifique seu e-mail e sua senha.';
+}
 
 export function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -21,14 +67,30 @@ export function Login() {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanEmail = email.trim();
+
+    if (!cleanEmail || !password) {
+      setErrorMessage('Preencha o e-mail e a senha para continuar.');
+      return;
+    }
+
     setLoading(true);
+    setErrorMessage(null);
 
     try {
-      const response = await axios.post(`${import.meta.env.VITE_API_URL}/users/login`, { email, password });
+      const response = await axios.post(`${import.meta.env.VITE_API_URL}/users/login`, {
+        email: cleanEmail,
+        password,
+      });
       const { user, token } = response.data;
 
+      if (!user || !token) {
+        setErrorMessage('Resposta inválida do servidor. Tente novamente.');
+        return;
+      }
+
       if (user.role === 'DRIVER') {
-        alert('Acesso negado. Motoristas devem utilizar o aplicativo móvel.');
+        setErrorMessage('Acesso negado. Motoristas devem utilizar o aplicativo móvel.');
         return;
       }
 
@@ -36,7 +98,7 @@ export function Login() {
       navigate(user.role === 'ADMIN' ? '/admin' : '/caixa');
     } catch (error) {
       console.error(error);
-      alert('Erro ao fazer login. Verifique o seu e-mail e a sua senha.');
+      setErrorMessage(getLoginErrorMessage(error));
     } finally {
       setLoading(false);
     }
@@ -60,6 +122,16 @@ export function Login() {
         </div>
 
         <form onSubmit={handleLogin} className="space-y-5">
+          {errorMessage && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700"
+            >
+              <AlertCircle size={18} className="mt-0.5 flex-shrink-0 text-[#E53E3E]" />
+              <span>{errorMessage}</span>
+            </div>
+          )}
+
           <div>
             <label htmlFor="email" className="block text-sm font-semibold text-gray-700 mb-2">E-mail</label>
             <input
@@ -68,7 +140,10 @@ export function Login() {
               required
               autoComplete="email"
               value={email}
-              onChange={e => setEmail(e.target.value)}
+              onChange={e => {
+                setEmail(e.target.value);
+                if (errorMessage) setErrorMessage(null);
+              }}
               className={inputClass}
               placeholder="Digite seu e-mail"
             />
@@ -83,7 +158,10 @@ export function Login() {
                 required
                 autoComplete="current-password"
                 value={password}
-                onChange={e => setPassword(e.target.value)}
+                onChange={e => {
+                  setPassword(e.target.value);
+                  if (errorMessage) setErrorMessage(null);
+                }}
                 className={`${inputClass} pr-12`}
                 placeholder="Digite sua senha"
               />

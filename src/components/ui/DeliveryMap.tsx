@@ -1,5 +1,5 @@
-import { Fragment } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, Polyline } from 'react-leaflet';
+import { Fragment, useEffect, useMemo, useRef } from 'react';
+import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import type { DashboardDelivery, DashboardDriver } from '../../pages/Admin';
@@ -10,6 +10,20 @@ interface DeliveryMapProps {
   selectedDeliveryId?: string | null;
 }
 
+type LatLngTuple = [number, number];
+
+interface DeliveryCycle {
+  index: number;
+  startPos: LatLngTuple | null;
+  startedAt: string | null;
+  startDriverName: string | null;
+  endPos: LatLngTuple | null;
+  endedAt: string | null;
+  endDriverName: string | null;
+  endType: 'POSTPONED' | 'DELIVERED' | null;
+  reason: string | null;
+}
+
 const createPinIcon = (bgColor: string, label: string) =>
   L.divIcon({
     className: 'custom-leaflet-pin',
@@ -18,29 +32,253 @@ const createPinIcon = (bgColor: string, label: string) =>
     iconAnchor: [0, 0],
   });
 
-const startIcon = createPinIcon('#1A4B9F', 'INÍCIO');
-const endIcon = createPinIcon('#059669', 'FIM');
+const customerIcon = createPinIcon('#475569', 'CLIENTE');
+
+const toPoint = (lat?: number | null, lng?: number | null): LatLngTuple | null => {
+  if (typeof lat !== 'number' || typeof lng !== 'number') return null;
+  if (Number.isNaN(lat) || Number.isNaN(lng)) return null;
+  return [lat, lng];
+};
 
 const formatHour = (iso?: string | null) => {
   if (!iso) return '-';
   return new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 };
 
-export function DeliveryMap({ drivers, deliveries = [], selectedDeliveryId = null }: DeliveryMapProps) {
-  const defaultCenter: [number, number] = [-24.4882, -47.8447];
+const extractDeliveryCycles = (delivery: DashboardDelivery): DeliveryCycle[] => {
+  const orderedAttempts = [...(delivery.attempts ?? [])]
+    .filter((a) => a.action === 'STARTED' || a.action === 'POSTPONED' || a.action === 'DELIVERED')
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
-  const startedDeliveries = deliveries.filter((d) => {
-    if (!d.startedAt) return false;
-    if (selectedDeliveryId && d.id !== selectedDeliveryId) return false;
-    return true;
-  });
+  const cycles: DeliveryCycle[] = [];
+  let current: DeliveryCycle | null = null;
 
-  const visibleDrivers = drivers.filter((drv) => {
-    if (!drv.lastLocation) return false;
-    if (drv.connectionStatus === 'DESCONECTADO') return false;
-    if (selectedDeliveryId && drv.currentDelivery?.id !== selectedDeliveryId) return false;
-    return true;
-  });
+  for (const attempt of orderedAttempts) {
+    const point = toPoint(attempt.latitude, attempt.longitude);
+
+    if (attempt.action === 'STARTED') {
+      if (current) {
+        cycles.push(current);
+      }
+      current = {
+        index: cycles.length + 1,
+        startPos: point,
+        startedAt: attempt.createdAt,
+        startDriverName: attempt.driver?.name ?? null,
+        endPos: null,
+        endedAt: null,
+        endDriverName: null,
+        endType: null,
+        reason: null,
+      };
+    } else if (attempt.action === 'POSTPONED') {
+      if (!current) {
+        current = {
+          index: cycles.length + 1,
+          startPos: null,
+          startedAt: null,
+          startDriverName: null,
+          endPos: null,
+          endedAt: null,
+          endDriverName: null,
+          endType: null,
+          reason: null,
+        };
+      }
+      current.endPos = point;
+      current.endedAt = attempt.createdAt;
+      current.endDriverName = attempt.driver?.name ?? current.startDriverName ?? null;
+      current.endType = 'POSTPONED';
+      current.reason = attempt.reason || null;
+      cycles.push(current);
+      current = null;
+    } else if (attempt.action === 'DELIVERED') {
+      if (!current) {
+        current = {
+          index: cycles.length + 1,
+          startPos: toPoint(delivery.startLatitude, delivery.startLongitude),
+          startedAt: delivery.startedAt,
+          startDriverName: delivery.driver?.name ?? null,
+          endPos: null,
+          endedAt: null,
+          endDriverName: null,
+          endType: null,
+          reason: null,
+        };
+      }
+      current.endPos = point ?? toPoint(delivery.endLatitude, delivery.endLongitude);
+      current.endedAt = attempt.createdAt;
+      current.endDriverName =
+        attempt.driver?.name ?? delivery.driver?.name ?? current.startDriverName ?? null;
+      current.endType = 'DELIVERED';
+      cycles.push(current);
+      current = null;
+    }
+  }
+
+  if (current) {
+    cycles.push(current);
+  }
+
+  const deliveryStartPos = toPoint(delivery.startLatitude, delivery.startLongitude);
+  const deliveryEndPos =
+    delivery.status === 'DELIVERED' ? toPoint(delivery.endLatitude, delivery.endLongitude) : null;
+
+  if (cycles.length === 0) {
+    if (deliveryStartPos || deliveryEndPos || delivery.startedAt) {
+      cycles.push({
+        index: 1,
+        startPos: deliveryStartPos,
+        startedAt: delivery.startedAt,
+        startDriverName: delivery.driver?.name ?? null,
+        endPos: deliveryEndPos,
+        endedAt: delivery.finishedAt,
+        endDriverName: delivery.driver?.name ?? null,
+        endType: delivery.status === 'DELIVERED' ? 'DELIVERED' : null,
+        reason: null,
+      });
+    }
+  } else {
+    const last = cycles[cycles.length - 1];
+
+    if (last.endType === null && !last.startPos && deliveryStartPos) {
+      last.startPos = deliveryStartPos;
+    }
+
+    if (delivery.status === 'DELIVERED' && last.endType !== 'DELIVERED') {
+      if (last.endType === null) {
+        last.endPos = last.endPos ?? deliveryEndPos;
+        last.endedAt = last.endedAt ?? delivery.finishedAt;
+        last.endDriverName = last.endDriverName ?? delivery.driver?.name ?? null;
+        last.endType = 'DELIVERED';
+      } else if (deliveryStartPos || deliveryEndPos) {
+        cycles.push({
+          index: cycles.length + 1,
+          startPos: deliveryStartPos,
+          startedAt: delivery.startedAt,
+          startDriverName: delivery.driver?.name ?? null,
+          endPos: deliveryEndPos,
+          endedAt: delivery.finishedAt,
+          endDriverName: delivery.driver?.name ?? null,
+          endType: 'DELIVERED',
+          reason: null,
+        });
+      }
+    } else if (
+      delivery.status === 'IN_TRANSIT' &&
+      delivery.startedAt &&
+      last.endType !== null &&
+      deliveryStartPos
+    ) {
+      cycles.push({
+        index: cycles.length + 1,
+        startPos: deliveryStartPos,
+        startedAt: delivery.startedAt,
+        startDriverName: delivery.driver?.name ?? null,
+        endPos: null,
+        endedAt: null,
+        endDriverName: null,
+        endType: null,
+        reason: null,
+      });
+    }
+  }
+
+  return cycles.map((c, idx) => ({ ...c, index: idx + 1 }));
+};
+
+function MapAutoFocus({
+  focusKey,
+  points,
+}: {
+  focusKey: string | null;
+  points: LatLngTuple[];
+}) {
+  const map = useMap();
+  const lastFocusedKey = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!focusKey || points.length === 0) {
+      lastFocusedKey.current = null;
+      return;
+    }
+    if (lastFocusedKey.current === focusKey) return;
+    lastFocusedKey.current = focusKey;
+
+    if (points.length === 1) {
+      map.setView(points[0], 16, { animate: true });
+      return;
+    }
+
+    const bounds = L.latLngBounds(points);
+    map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16, animate: true });
+  }, [focusKey, points, map]);
+
+  return null;
+}
+
+export function DeliveryMap({
+  drivers,
+  deliveries = [],
+  selectedDeliveryId = null,
+}: DeliveryMapProps) {
+  const defaultCenter: LatLngTuple = [-24.4882, -47.8447];
+
+  const visibleDrivers = useMemo(
+    () =>
+      drivers.filter((drv) => {
+        if (!drv.lastLocation) return false;
+        if (drv.connectionStatus === 'DESCONECTADO') return false;
+        if (selectedDeliveryId && drv.currentDelivery?.id !== selectedDeliveryId) return false;
+        return true;
+      }),
+    [drivers, selectedDeliveryId],
+  );
+
+  const renderedDeliveries = useMemo(() => {
+    return deliveries
+      .filter((d) => !selectedDeliveryId || d.id === selectedDeliveryId)
+      .map((delivery) => {
+        const cycles = extractDeliveryCycles(delivery);
+        const customerPos = toPoint(delivery.customer.latitude, delivery.customer.longitude);
+        const hasCyclePoints = cycles.some((c) => Boolean(c.startPos || c.endPos));
+        return {
+          delivery,
+          cycles,
+          customerPos,
+          hasAnyPoint: hasCyclePoints || Boolean(customerPos),
+        };
+      })
+      .filter((item) => item.hasAnyPoint);
+  }, [deliveries, selectedDeliveryId]);
+
+  const { focusKey, focusPoints } = useMemo(() => {
+    if (!selectedDeliveryId) {
+      return { focusKey: null, focusPoints: [] as LatLngTuple[] };
+    }
+
+    const pts: LatLngTuple[] = [];
+    for (const item of renderedDeliveries) {
+      for (const cycle of item.cycles) {
+        if (cycle.startPos) pts.push(cycle.startPos);
+        if (cycle.endPos) pts.push(cycle.endPos);
+      }
+      if (item.customerPos) pts.push(item.customerPos);
+    }
+
+    for (const drv of visibleDrivers) {
+      if (drv.lastLocation) {
+        pts.push([drv.lastLocation.latitude, drv.lastLocation.longitude]);
+      }
+    }
+
+    const key =
+      pts.length > 0
+        ? `${selectedDeliveryId}:${pts.map((p) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`).join('|')}`
+        : null;
+
+    return { focusKey: key, focusPoints: pts };
+  }, [selectedDeliveryId, renderedDeliveries, visibleDrivers]);
 
   return (
     <div className="w-full h-full min-h-[400px] relative">
@@ -54,95 +292,153 @@ export function DeliveryMap({ drivers, deliveries = [], selectedDeliveryId = nul
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
 
-        {startedDeliveries.map((delivery) => {
-          const hasStart =
-            delivery.startLatitude !== null &&
-            delivery.startLatitude !== undefined &&
-            delivery.startLongitude !== null &&
-            delivery.startLongitude !== undefined;
+        <MapAutoFocus focusKey={focusKey} points={focusPoints} />
 
-          const hasEnd =
-            delivery.status === 'DELIVERED' &&
-            delivery.endLatitude !== null &&
-            delivery.endLatitude !== undefined &&
-            delivery.endLongitude !== null &&
-            delivery.endLongitude !== undefined;
-
+        {renderedDeliveries.map(({ delivery, cycles, customerPos }) => {
           const driverInRoute = visibleDrivers.find((d) => d.currentDelivery?.id === delivery.id);
-
-          const startPos: [number, number] | null = hasStart
-            ? [delivery.startLatitude!, delivery.startLongitude!]
-            : null;
-
-          const endPos: [number, number] | null = hasEnd
-            ? [delivery.endLatitude!, delivery.endLongitude!]
-            : null;
-
-          const livePos: [number, number] | null =
+          const livePos: LatLngTuple | null =
             driverInRoute && driverInRoute.lastLocation
               ? [driverInRoute.lastLocation.latitude, driverInRoute.lastLocation.longitude]
               : null;
 
+          const hasMultipleCycles = cycles.length > 1;
+          const showCustomerPin =
+            Boolean(customerPos) &&
+            (Boolean(selectedDeliveryId) || cycles.every((c) => !c.startPos && !c.endPos));
+
           return (
             <Fragment key={delivery.id}>
-              {startPos && (
-                <Marker position={startPos} icon={startIcon}>
+              {showCustomerPin && customerPos && (
+                <Marker position={customerPos} icon={customerIcon}>
                   <Popup>
                     <div className="text-xs space-y-1">
-                      <p className="font-bold text-[#1A4B9F]">Início da Corrida</p>
+                      <p className="font-bold text-slate-700">Local do Cliente</p>
                       <p>
                         <strong>Cliente:</strong> {delivery.customer.name}
                       </p>
-                      <p>
-                        <strong>Motorista:</strong> {delivery.driver?.name || '-'}
-                      </p>
-                      <p>
-                        <strong>Iniciado às:</strong> {formatHour(delivery.startedAt)}
-                      </p>
+                      {delivery.customer.neighborhood && (
+                        <p>
+                          <strong>Bairro:</strong> {delivery.customer.neighborhood}
+                        </p>
+                      )}
                     </div>
                   </Popup>
                 </Marker>
               )}
 
-              {endPos && (
-                <Marker position={endPos} icon={endIcon}>
-                  <Popup>
-                    <div className="text-xs space-y-1">
-                      <p className="font-bold text-green-700">Final da Entrega</p>
-                      <p>
-                        <strong>Cliente:</strong> {delivery.customer.name}
-                      </p>
-                      <p>
-                        <strong>Motorista:</strong> {delivery.driver?.name || '-'}
-                      </p>
-                      <p>
-                        <strong>Entregue às:</strong> {formatHour(delivery.finishedAt)}
-                      </p>
-                    </div>
-                  </Popup>
-                </Marker>
-              )}
+              {cycles.map((cycle, idx) => {
+                const isLastCycle = idx === cycles.length - 1;
+                const suffix = hasMultipleCycles ? ` #${cycle.index}` : '';
+                const startIcon = createPinIcon('#1A4B9F', `INÍCIO${suffix}`);
+                const postponedIcon = createPinIcon('#EA580C', `ADIADA${suffix}`);
+                const endIcon = createPinIcon('#059669', `FIM${suffix}`);
 
-              {startPos && livePos && delivery.status === 'IN_TRANSIT' && (
-                <Polyline
-                  positions={[startPos, livePos]}
-                  pathOptions={{ color: '#E65100', weight: 3, dashArray: '6, 6' }}
-                />
-              )}
+                return (
+                  <Fragment key={`${delivery.id}-cycle-${cycle.index}`}>
+                    {cycle.startPos && (
+                      <Marker position={cycle.startPos} icon={startIcon}>
+                        <Popup>
+                          <div className="text-xs space-y-1">
+                            <p className="font-bold text-[#1A4B9F]">
+                              Início da Corrida{suffix}
+                            </p>
+                            <p>
+                              <strong>Cliente:</strong> {delivery.customer.name}
+                            </p>
+                            <p>
+                              <strong>Motorista:</strong>{' '}
+                              {cycle.startDriverName || delivery.driver?.name || '-'}
+                            </p>
+                            <p>
+                              <strong>Iniciado às:</strong> {formatHour(cycle.startedAt)}
+                            </p>
+                          </div>
+                        </Popup>
+                      </Marker>
+                    )}
 
-              {startPos && endPos && delivery.status === 'DELIVERED' && (
-                <Polyline
-                  positions={[startPos, endPos]}
-                  pathOptions={{ color: '#059669', weight: 4 }}
-                />
-              )}
+                    {cycle.endPos && cycle.endType === 'POSTPONED' && (
+                      <Marker position={cycle.endPos} icon={postponedIcon}>
+                        <Popup>
+                          <div className="text-xs space-y-1">
+                            <p className="font-bold text-orange-700">
+                              Entrega Adiada{suffix}
+                            </p>
+                            <p>
+                              <strong>Cliente:</strong> {delivery.customer.name}
+                            </p>
+                            <p>
+                              <strong>Motorista:</strong> {cycle.endDriverName || '-'}
+                            </p>
+                            <p>
+                              <strong>Adiada às:</strong> {formatHour(cycle.endedAt)}
+                            </p>
+                            {cycle.reason && (
+                              <p>
+                                <strong>Motivo:</strong> {cycle.reason}
+                              </p>
+                            )}
+                          </div>
+                        </Popup>
+                      </Marker>
+                    )}
+
+                    {cycle.endPos && cycle.endType === 'DELIVERED' && (
+                      <Marker position={cycle.endPos} icon={endIcon}>
+                        <Popup>
+                          <div className="text-xs space-y-1">
+                            <p className="font-bold text-green-700">
+                              Final da Entrega{suffix}
+                            </p>
+                            <p>
+                              <strong>Cliente:</strong> {delivery.customer.name}
+                            </p>
+                            <p>
+                              <strong>Motorista:</strong>{' '}
+                              {cycle.endDriverName || delivery.driver?.name || '-'}
+                            </p>
+                            <p>
+                              <strong>Entregue às:</strong> {formatHour(cycle.endedAt)}
+                            </p>
+                          </div>
+                        </Popup>
+                      </Marker>
+                    )}
+
+                    {cycle.startPos && cycle.endPos && cycle.endType === 'POSTPONED' && (
+                      <Polyline
+                        positions={[cycle.startPos, cycle.endPos]}
+                        pathOptions={{ color: '#EA580C', weight: 3, dashArray: '6, 6' }}
+                      />
+                    )}
+
+                    {cycle.startPos && cycle.endPos && cycle.endType === 'DELIVERED' && (
+                      <Polyline
+                        positions={[cycle.startPos, cycle.endPos]}
+                        pathOptions={{ color: '#059669', weight: 4 }}
+                      />
+                    )}
+
+                    {isLastCycle &&
+                      cycle.endType === null &&
+                      cycle.startPos &&
+                      livePos &&
+                      delivery.status === 'IN_TRANSIT' && (
+                        <Polyline
+                          positions={[cycle.startPos, livePos]}
+                          pathOptions={{ color: '#E65100', weight: 3, dashArray: '6, 6' }}
+                        />
+                      )}
+                  </Fragment>
+                );
+              })}
             </Fragment>
           );
         })}
 
         {visibleDrivers.map((driver) => {
           if (!driver.lastLocation) return null;
-          const pos: [number, number] = [
+          const pos: LatLngTuple = [
             driver.lastLocation.latitude,
             driver.lastLocation.longitude,
           ];
@@ -165,7 +461,13 @@ export function DeliveryMap({ drivers, deliveries = [], selectedDeliveryId = nul
                   </p>
                   <p>
                     <strong>Status:</strong>{' '}
-                    {driver.status === 'EM_ROTA' ? 'Em rota de entrega' : driver.status === 'VOLTANDO' ? 'Fora do mercado, voltando' : driver.status === 'NO_MERCADO' ? 'No mercado' : 'Sem posição'}
+                    {driver.status === 'EM_ROTA'
+                      ? 'Em rota de entrega'
+                      : driver.status === 'VOLTANDO'
+                        ? 'Fora do mercado, voltando'
+                        : driver.status === 'NO_MERCADO'
+                          ? 'No mercado'
+                          : 'Sem posição'}
                   </p>
                   {driver.currentDelivery && (
                     <p>
@@ -187,6 +489,10 @@ export function DeliveryMap({ drivers, deliveries = [], selectedDeliveryId = nul
         <div className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-[#1A4B9F] inline-block"></span>
           Início da corrida
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-[#EA580C] inline-block"></span>
+          Adiada
         </div>
         <div className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-[#E65100] inline-block"></span>

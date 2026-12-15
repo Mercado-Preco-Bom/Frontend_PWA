@@ -12,6 +12,9 @@ export interface StoredUser {
   id?: string;
   name?: string;
   role?: string;
+  // Só o caixa tem mercado (admin e motorista ficam sem)
+  marketId?: string | null;
+  market?: { id: string; name: string } | null;
   [key: string]: unknown;
 }
 

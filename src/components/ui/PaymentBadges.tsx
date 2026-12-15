@@ -30,6 +30,7 @@ export function PaymentStatusBadge({ isPaid }: { isPaid?: boolean | null }) {
   if (isPaid) {
     return (
       <span className="inline-flex items-center gap-1 font-bold px-2 py-1 rounded-full text-[10px] bg-green-50 text-green-700 border border-green-200">
+      
         <CheckCircle2 size={12} /> PAGO
       </span>
     );
