@@ -33,3 +33,18 @@ export function formatBRL(value: string | number | null | undefined): string {
   if (amount === null || amount === undefined || !Number.isFinite(amount)) return '—';
   return amount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
+
+export function paymentMethodLabel(method?: string | null): string {
+  switch (method) {
+    case 'CASH':
+      return 'Dinheiro';
+    case 'CREDIT_CARD':
+      return 'Cartão';
+    case 'DEBIT_CARD':
+      return 'Débito';
+    case 'PIX':
+      return 'Pix';
+    default:
+      return method || '—';
+  }
+}

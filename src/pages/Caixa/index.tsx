@@ -166,6 +166,7 @@ interface DriverTask {
   title: string;
   description: string | null;
   location: string | null;
+  priority?: boolean;
   status: "PENDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELED";
   createdAt: string;
   startedAt: string | null;
@@ -727,6 +728,7 @@ export function Caixa() {
   const [taskDescription, setTaskDescription] = useState("");
   const [taskDriverId, setTaskDriverId] = useState("");
   const [taskVehicleId, setTaskVehicleId] = useState("");
+  const [taskPriority, setTaskPriority] = useState(false);
   const [loadingTask, setLoadingTask] = useState(false);
   const [editingTask, setEditingTask] = useState<DriverTask | null>(null);
   const [savingTaskEdit, setSavingTaskEdit] = useState(false);
@@ -736,6 +738,7 @@ export function Caixa() {
     description: "",
     driverId: "",
     vehicleId: "",
+    priority: false,
   });
 
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
@@ -1119,6 +1122,7 @@ export function Caixa() {
     setTaskDescription("");
     setTaskDriverId("");
     setTaskVehicleId("");
+    setTaskPriority(false);
   };
 
   const handleCreateTask = async (e: FormEvent) => {
@@ -1135,6 +1139,7 @@ export function Caixa() {
         description: taskDescription.trim() || null,
         driverId: taskDriverId || null,
         vehicleId: taskVehicleId || null,
+        priority: taskPriority,
       });
       setTasks((prev) => [...prev, response.data]);
       resetTaskForm();
@@ -1223,6 +1228,7 @@ export function Caixa() {
       description: task.description ?? "",
       driverId: task.driver?.id ?? "",
       vehicleId: task.vehicle?.id ?? "",
+      priority: Boolean(task.priority),
     });
   };
 
@@ -1241,6 +1247,7 @@ export function Caixa() {
         description: editTaskForm.description.trim() || null,
         driverId: editTaskForm.driverId || null,
         vehicleId: editTaskForm.vehicleId || null,
+        priority: editTaskForm.priority,
       });
       setTasks((prev) =>
         prev.map((item) => (item.id === editingTask.id ? response.data : item)),
@@ -1848,6 +1855,8 @@ export function Caixa() {
       if (t.status === "PENDING" || t.status === "IN_PROGRESS") return true;
       return isSameDay(t.finishedAt ?? t.canceledAt ?? t.createdAt, now);
     });
+    const isOpen = (status: DriverTask["status"]) =>
+      status === "PENDING" || status === "IN_PROGRESS";
     const statusWeight = (status: DriverTask["status"]) => {
       if (status === "IN_PROGRESS") return 0;
       if (status === "PENDING") return 1;
@@ -1855,6 +1864,14 @@ export function Caixa() {
       return 3;
     };
     return list.sort((a, b) => {
+      const aOpen = isOpen(a.status);
+      const bOpen = isOpen(b.status);
+      if (aOpen !== bOpen) return aOpen ? -1 : 1;
+      if (aOpen && bOpen) {
+        const aPriority = a.priority ? 0 : 1;
+        const bPriority = b.priority ? 0 : 1;
+        if (aPriority !== bPriority) return aPriority - bPriority;
+      }
       const weightDiff = statusWeight(a.status) - statusWeight(b.status);
       if (weightDiff !== 0) return weightDiff;
       return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
@@ -1863,6 +1880,11 @@ export function Caixa() {
 
   const countOpenTasks = visibleTasks.filter(
     (t) => t.status === "PENDING" || t.status === "IN_PROGRESS",
+  ).length;
+  const countPriorityTasks = visibleTasks.filter(
+    (t) =>
+      Boolean(t.priority) &&
+      (t.status === "PENDING" || t.status === "IN_PROGRESS"),
   ).length;
 
   const countPending =
@@ -2270,6 +2292,46 @@ export function Caixa() {
             </>
           ) : (
             <form onSubmit={handleCreateTask} className="space-y-4">
+              <button
+                type="button"
+                onClick={() => setTaskPriority((v) => !v)}
+                className={`w-full flex items-center gap-3 text-left p-3 rounded-lg border-2 transition-colors ${
+                  taskPriority
+                    ? "bg-red-50 border-[#E53E3E]"
+                    : "bg-white border-gray-200 hover:bg-gray-50"
+                }`}
+              >
+                <AlertTriangle
+                  size={20}
+                  className={taskPriority ? "text-[#E53E3E]" : "text-gray-400"}
+                />
+                <span className="flex-1">
+                  <span
+                    className={`block text-xs font-extrabold ${
+                      taskPriority ? "text-[#E53E3E]" : "text-gray-600"
+                    }`}
+                  >
+                    {taskPriority
+                      ? "TAREFA COM PRIORIDADE"
+                      : "Marcar como prioridade?"}
+                  </span>
+                  <span className="block text-[11px] text-gray-500 leading-snug">
+                    {taskPriority
+                      ? "Aparecerá no topo das listas do caixa e do motorista."
+                      : "Toque se esta tarefa precisa ser feita antes das outras."}
+                  </span>
+                </span>
+                <span
+                  className={`w-9 h-5 rounded-full flex items-center px-0.5 transition-colors shrink-0 ${
+                    taskPriority
+                      ? "bg-[#E53E3E] justify-end"
+                      : "bg-gray-300 justify-start"
+                  }`}
+                >
+                  <span className="w-4 h-4 bg-white rounded-full shadow" />
+                </span>
+              </button>
+
               <div>
                 <label className="block text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">
                   1. O QUE PRECISA SER FEITO *
@@ -2616,6 +2678,11 @@ export function Caixa() {
             >
               <ClipboardList size={13} />
               <span>Tarefas ({countOpenTasks})</span>
+              {countPriorityTasks > 0 && (
+                <span className="text-[10px] font-bold bg-red-100 text-red-700 px-1.5 py-0.5 rounded-full">
+                  {countPriorityTasks} prioridade
+                </span>
+              )}
             </button>
             <button
               onClick={() => setActiveTab("CANCELED")}
@@ -2659,6 +2726,7 @@ export function Caixa() {
                 visibleTasks.map((task) => {
                   const isClosed =
                     task.status === "COMPLETED" || task.status === "CANCELED";
+                  const isPriority = Boolean(task.priority);
                   const statusBadge =
                     task.status === "IN_PROGRESS"
                       ? {
@@ -2688,12 +2756,19 @@ export function Caixa() {
                       className={`rounded-xl p-4 shadow-sm border ${
                         isClosed
                           ? "bg-gray-50/70 border-gray-200"
-                          : "bg-white border-gray-200"
+                          : isPriority
+                            ? "bg-red-50/40 border-2 border-[#E53E3E]"
+                            : "bg-white border-gray-200"
                       }`}
                     >
                       <div className="flex justify-between items-start gap-2">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
+                            {isPriority && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#E53E3E] text-white tracking-wide">
+                                <AlertTriangle size={10} /> PRIORIDADE
+                              </span>
+                            )}
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-[#1A4B9F] border border-indigo-200">
                               <ClipboardList size={10} /> Tarefa
                             </span>
@@ -3243,6 +3318,51 @@ export function Caixa() {
               onSubmit={handleSaveTaskEdit}
               className="p-5 space-y-4 overflow-y-auto"
             >
+              <button
+                type="button"
+                onClick={() =>
+                  setEditTaskForm((prev) => ({
+                    ...prev,
+                    priority: !prev.priority,
+                  }))
+                }
+                className={`w-full flex items-center gap-3 text-left p-3 rounded-lg border-2 transition-colors ${
+                  editTaskForm.priority
+                    ? "bg-red-50 border-[#E53E3E]"
+                    : "bg-white border-gray-200 hover:bg-gray-50"
+                }`}
+              >
+                <AlertTriangle
+                  size={20}
+                  className={
+                    editTaskForm.priority ? "text-[#E53E3E]" : "text-gray-400"
+                  }
+                />
+                <span className="flex-1">
+                  <span
+                    className={`block text-xs font-extrabold ${
+                      editTaskForm.priority ? "text-[#E53E3E]" : "text-gray-600"
+                    }`}
+                  >
+                    {editTaskForm.priority
+                      ? "TAREFA COM PRIORIDADE"
+                      : "Marcar como prioridade?"}
+                  </span>
+                  <span className="block text-[11px] text-gray-500 leading-snug">
+                    Aparece no topo das listas do caixa e do motorista.
+                  </span>
+                </span>
+                <span
+                  className={`w-9 h-5 rounded-full flex items-center px-0.5 transition-colors shrink-0 ${
+                    editTaskForm.priority
+                      ? "bg-[#E53E3E] justify-end"
+                      : "bg-gray-300 justify-start"
+                  }`}
+                >
+                  <span className="w-4 h-4 bg-white rounded-full shadow" />
+                </span>
+              </button>
+
               <div>
                 <label className="block text-xs font-semibold text-gray-600 mb-1">
                   O que fazer *

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BAIRROS_REGISTRO, buscarRuasPorNome, CIDADES_VALE
 
-    
+
  } from '../../utils/locations';
 import type { ViaCepResult } from '../../utils/locations';
 
@@ -21,7 +21,6 @@ export const AddressFields: React.FC<AddressFieldsProps> = ({
   setStreet,
   number,
   setNumber,
-  neighborhood,
   setNeighborhood,
   reference,
   setReference,
