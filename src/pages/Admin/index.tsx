@@ -29,6 +29,10 @@ import {
   ArrowRight,
   Check,
   UserX,
+  ClipboardList,
+  Plus,
+  Pencil,
+  Ban,
 } from "lucide-react";
 import { DeliveryMap } from "../../components/ui/DeliveryMap";
 import { formatBRL } from "../../utils/money";
@@ -88,7 +92,7 @@ export type {
   TripView,
 } from "./types";
 
-type TableTab = "DELIVERIES" | "TRIPS";
+type TableTab = "DELIVERIES" | "TRIPS" | "TASKS";
 type QuickStatusFilter =
   | "ALL"
   | "UNASSIGNED"
@@ -97,6 +101,13 @@ type QuickStatusFilter =
   | "POSTPONED"
   | "DELIVERED"
   | "CANCELED";
+type TaskQuickFilter =
+  | "ALL"
+  | "PRIORITY"
+  | "IN_PROGRESS"
+  | "PENDING"
+  | "COMPLETED"
+  | "CANCELED";
 type MapMode = "ALL" | "IN_ROUTE" | "WAITING" | "DELIVERED" | "SELECTED";
 
 interface AdminLocationState {
@@ -104,6 +115,46 @@ interface AdminLocationState {
   filters?: HistoryFilters;
   dashboardFilters?: HistoryFilters | null;
 }
+
+interface AdminTask {
+  id: string;
+  title: string;
+  description: string | null;
+  location: string | null;
+  priority?: boolean;
+  status: "PENDING" | "IN_PROGRESS" | "COMPLETED" | "CANCELED";
+  marketId?: string | null;
+  driverId: string | null;
+  vehicleId: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  canceledAt: string | null;
+  cancelReason: string | null;
+  market?: { id: string; name: string } | null;
+  driver: { id: string; name: string } | null;
+  vehicle?: DeliveryVehicle | null;
+}
+
+interface TaskFormState {
+  title: string;
+  location: string;
+  description: string;
+  marketId: string;
+  driverId: string;
+  vehicleId: string;
+  priority: boolean;
+}
+
+const emptyTaskForm = (marketId = ""): TaskFormState => ({
+  title: "",
+  location: "",
+  description: "",
+  marketId,
+  driverId: "",
+  vehicleId: "",
+  priority: false,
+});
 
 const ITEMS_PER_PAGE = 10;
 
@@ -157,6 +208,35 @@ const getDeliveryStatusMeta = (d: DashboardDelivery) => {
   };
 };
 
+const getTaskStatusMeta = (task: AdminTask) => {
+  if (task.status === "CANCELED") {
+    return {
+      label: "Cancelada",
+      dot: "bg-red-500",
+      badge: "bg-red-50 text-red-700 border-red-200",
+    };
+  }
+  if (task.status === "COMPLETED") {
+    return {
+      label: "Concluída",
+      dot: "bg-emerald-500",
+      badge: "bg-emerald-50 text-emerald-700 border-emerald-200",
+    };
+  }
+  if (task.status === "IN_PROGRESS") {
+    return {
+      label: "Em andamento",
+      dot: "bg-[#1A4B9F]",
+      badge: "bg-blue-50 text-[#1A4B9F] border-blue-200",
+    };
+  }
+  return {
+    label: task.driver ? "Aguardando" : "Sem motorista",
+    dot: "bg-amber-500",
+    badge: "bg-amber-50 text-amber-800 border-amber-200",
+  };
+};
+
 function OriginTag({ origin }: { origin?: OrderOrigin }) {
   const resolved = getOrderOrigin(origin);
   if (resolved === "DELIVERY") {
@@ -205,6 +285,19 @@ export function Admin() {
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number>(() => Date.now());
   const [now, setNow] = useState(() => Date.now());
+
+  const [tasks, setTasks] = useState<AdminTask[]>([]);
+  const [taskStatusFilter, setTaskStatusFilter] =
+    useState<TaskQuickFilter>("ALL");
+  const [taskSearch, setTaskSearch] = useState("");
+  const [taskDriverFilter, setTaskDriverFilter] = useState("ALL");
+  const [showTaskModal, setShowTaskModal] = useState(false);
+  const [editingTask, setEditingTask] = useState<AdminTask | null>(null);
+  const [taskForm, setTaskForm] = useState<TaskFormState>(() =>
+    emptyTaskForm(),
+  );
+  const [savingTask, setSavingTask] = useState(false);
+  const [taskBusyId, setTaskBusyId] = useState<string | null>(null);
 
   const [selectedDeliveryId, setSelectedDeliveryId] = useState<string | null>(
     null,
@@ -370,20 +463,39 @@ export function Admin() {
     return params;
   }, [selectedMarket, effectiveOrigin, dashboardFilters]);
 
+  const fetchTasks = useCallback(async () => {
+    try {
+      const response = await axios.get(`${API_URL}/tasks`, {
+        params: { marketId: selectedMarket },
+      });
+      setTasks(Array.isArray(response.data) ? response.data : []);
+    } catch (error) {
+      console.error("Erro ao carregar tarefas:", error);
+    }
+  }, [API_URL, selectedMarket]);
+
   const fetchDashboardNow = useCallback(async () => {
     setRefreshing(true);
     try {
-      const response = await axios.get(`${API_URL}/admin/dashboard`, {
-        params: buildDashboardParams(),
-      });
-      setData(response.data);
+      const [dashboardRes, tasksRes] = await Promise.all([
+        axios.get(`${API_URL}/admin/dashboard`, {
+          params: buildDashboardParams(),
+        }),
+        axios
+          .get(`${API_URL}/tasks`, { params: { marketId: selectedMarket } })
+          .catch(() => null),
+      ]);
+      setData(dashboardRes.data);
+      if (tasksRes && Array.isArray(tasksRes.data)) {
+        setTasks(tasksRes.data);
+      }
       setLastUpdatedAt(Date.now());
     } catch (error) {
       console.error("Erro ao carregar dashboard:", error);
     } finally {
       setRefreshing(false);
     }
-  }, [API_URL, buildDashboardParams]);
+  }, [API_URL, buildDashboardParams, selectedMarket]);
 
   useEffect(() => {
     let active = true;
@@ -394,11 +506,19 @@ export function Admin() {
       fetching = true;
 
       try {
-        const response = await axios.get(`${API_URL}/admin/dashboard`, {
-          params: buildDashboardParams(),
-        });
+        const [dashboardRes, tasksRes] = await Promise.all([
+          axios.get(`${API_URL}/admin/dashboard`, {
+            params: buildDashboardParams(),
+          }),
+          axios
+            .get(`${API_URL}/tasks`, { params: { marketId: selectedMarket } })
+            .catch(() => null),
+        ]);
         if (active) {
-          setData(response.data);
+          setData(dashboardRes.data);
+          if (tasksRes && Array.isArray(tasksRes.data)) {
+            setTasks(tasksRes.data);
+          }
           setLastUpdatedAt(Date.now());
         }
       } catch (error) {
@@ -434,7 +554,7 @@ export function Admin() {
       clearInterval(clock);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [API_URL, buildDashboardParams]);
+  }, [API_URL, buildDashboardParams, selectedMarket]);
 
   const fetchMarkets = useCallback(async () => {
     try {
@@ -533,6 +653,124 @@ export function Admin() {
 
   const showMarketTags = markets.length > 1 && selectedMarket === "ALL";
   const activeMarkets = markets.filter((m) => m.active);
+  const activeVehicles = useMemo(
+    () => vehicles.filter((v) => v.active),
+    [vehicles],
+  );
+
+  const openNewTaskModal = () => {
+    const defaultMarketId =
+      selectedMarket !== "ALL" &&
+      activeMarkets.some((m) => m.id === selectedMarket)
+        ? selectedMarket
+        : (activeMarkets[0]?.id ?? "");
+    setEditingTask(null);
+    setTaskForm(emptyTaskForm(defaultMarketId));
+    setShowTaskModal(true);
+  };
+
+  const openEditTaskModal = (task: AdminTask) => {
+    setEditingTask(task);
+    setTaskForm({
+      title: task.title,
+      location: task.location ?? "",
+      description: task.description ?? "",
+      marketId: task.marketId ?? task.market?.id ?? "",
+      driverId: task.driver?.id ?? "",
+      vehicleId: task.vehicle?.id ?? "",
+      priority: Boolean(task.priority),
+    });
+    setShowTaskModal(true);
+  };
+
+  const closeTaskModal = () => {
+    if (savingTask) return;
+    setShowTaskModal(false);
+    setEditingTask(null);
+    setTaskForm(emptyTaskForm());
+  };
+
+  const handleSaveTask = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!taskForm.title.trim()) {
+      alert("Informe o título da tarefa.");
+      return;
+    }
+    if (!editingTask && activeMarkets.length > 1 && !taskForm.marketId) {
+      alert("Selecione o mercado da tarefa.");
+      return;
+    }
+
+    setSavingTask(true);
+    try {
+      const payload = {
+        title: taskForm.title.trim(),
+        location: taskForm.location.trim() || null,
+        description: taskForm.description.trim() || null,
+        driverId: taskForm.driverId || null,
+        vehicleId: taskForm.vehicleId || null,
+        priority: taskForm.priority,
+        ...(!editingTask && taskForm.marketId
+          ? { marketId: taskForm.marketId }
+          : {}),
+      };
+
+      if (editingTask) {
+        const response = await axios.put(
+          `${API_URL}/tasks/${editingTask.id}`,
+          payload,
+        );
+        setTasks((prev) =>
+          prev.map((item) =>
+            item.id === editingTask.id ? response.data : item,
+          ),
+        );
+      } else {
+        const response = await axios.post(`${API_URL}/tasks`, payload);
+        setTasks((prev) => [...prev, response.data]);
+        setActiveTableTab("TASKS");
+      }
+
+      setShowTaskModal(false);
+      setEditingTask(null);
+      setTaskForm(emptyTaskForm());
+    } catch (error) {
+      alert(getErrorMessage(error, "Erro ao salvar tarefa."));
+    } finally {
+      setSavingTask(false);
+    }
+  };
+
+  const handleFinishTask = async (task: AdminTask) => {
+    setTaskBusyId(task.id);
+    try {
+      const response = await axios.put(`${API_URL}/tasks/${task.id}/finish`);
+      setTasks((prev) =>
+        prev.map((item) => (item.id === task.id ? response.data : item)),
+      );
+    } catch (error) {
+      alert(getErrorMessage(error, "Erro ao concluir tarefa."));
+    } finally {
+      setTaskBusyId(null);
+    }
+  };
+
+  const handleCancelTask = async (task: AdminTask) => {
+    if (!window.confirm(`Cancelar a tarefa "${task.title}"?`)) return;
+    setTaskBusyId(task.id);
+    try {
+      const response = await axios.put(`${API_URL}/tasks/${task.id}/cancel`, {
+        reason: "Cancelada pelo administrador",
+      });
+      setTasks((prev) =>
+        prev.map((item) => (item.id === task.id ? response.data : item)),
+      );
+    } catch (error) {
+      alert(getErrorMessage(error, "Erro ao cancelar tarefa."));
+    } finally {
+      setTaskBusyId(null);
+    }
+  };
 
   const openMarketModal = () => {
     setEditingMarketId(null);
@@ -1270,6 +1508,101 @@ export function Admin() {
 
   const allDeliveries = useMemo(() => data?.history ?? [], [data?.history]);
 
+  const sortedTasks = useMemo(() => {
+    const isOpen = (status: AdminTask["status"]) =>
+      status === "PENDING" || status === "IN_PROGRESS";
+    const statusWeight = (status: AdminTask["status"]) => {
+      if (status === "IN_PROGRESS") return 0;
+      if (status === "PENDING") return 1;
+      if (status === "COMPLETED") return 2;
+      return 3;
+    };
+    return [...tasks].sort((a, b) => {
+      const aOpen = isOpen(a.status);
+      const bOpen = isOpen(b.status);
+      if (aOpen !== bOpen) return aOpen ? -1 : 1;
+      if (aOpen && bOpen) {
+        const aPriority = a.priority ? 0 : 1;
+        const bPriority = b.priority ? 0 : 1;
+        if (aPriority !== bPriority) return aPriority - bPriority;
+      }
+      const weightDiff = statusWeight(a.status) - statusWeight(b.status);
+      if (weightDiff !== 0) return weightDiff;
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
+  }, [tasks]);
+
+  const openTasksCount = useMemo(
+    () =>
+      tasks.filter((t) => t.status === "PENDING" || t.status === "IN_PROGRESS")
+        .length,
+    [tasks],
+  );
+
+  const priorityOpenTasksCount = useMemo(
+    () =>
+      tasks.filter(
+        (t) =>
+          Boolean(t.priority) &&
+          (t.status === "PENDING" || t.status === "IN_PROGRESS"),
+      ).length,
+    [tasks],
+  );
+
+  const taskBaseList = useMemo(() => {
+    const term = taskSearch.trim().toLowerCase();
+    return sortedTasks.filter((t) => {
+      if (taskDriverFilter === "NONE" && t.driver !== null) return false;
+      if (
+        taskDriverFilter !== "ALL" &&
+        taskDriverFilter !== "NONE" &&
+        t.driver?.id !== taskDriverFilter
+      ) {
+        return false;
+      }
+      if (!term) return true;
+      return (
+        t.id.toLowerCase().includes(term) ||
+        t.title.toLowerCase().includes(term) ||
+        (t.location?.toLowerCase().includes(term) ?? false) ||
+        (t.description?.toLowerCase().includes(term) ?? false) ||
+        (t.driver?.name.toLowerCase().includes(term) ?? false) ||
+        (t.vehicle?.name.toLowerCase().includes(term) ?? false) ||
+        (t.vehicle?.plate.toLowerCase().includes(term) ?? false) ||
+        (t.market?.name.toLowerCase().includes(term) ?? false)
+      );
+    });
+  }, [sortedTasks, taskDriverFilter, taskSearch]);
+
+  const taskCounts = useMemo(() => {
+    const nonCanceled = taskBaseList.filter((t) => t.status !== "CANCELED");
+    return {
+      ALL: nonCanceled.length,
+      PRIORITY: nonCanceled.filter(
+        (t) =>
+          Boolean(t.priority) &&
+          (t.status === "PENDING" || t.status === "IN_PROGRESS"),
+      ).length,
+      IN_PROGRESS: nonCanceled.filter((t) => t.status === "IN_PROGRESS").length,
+      PENDING: nonCanceled.filter((t) => t.status === "PENDING").length,
+      COMPLETED: nonCanceled.filter((t) => t.status === "COMPLETED").length,
+      CANCELED: taskBaseList.filter((t) => t.status === "CANCELED").length,
+    };
+  }, [taskBaseList]);
+
+  const filteredTasks = useMemo(() => {
+    return taskBaseList.filter((t) => {
+      if (taskStatusFilter === "ALL") return t.status !== "CANCELED";
+      if (taskStatusFilter === "PRIORITY") {
+        return (
+          Boolean(t.priority) &&
+          (t.status === "PENDING" || t.status === "IN_PROGRESS")
+        );
+      }
+      return t.status === taskStatusFilter;
+    });
+  }, [taskBaseList, taskStatusFilter]);
+
   const unassigned = useMemo(
     () =>
       allDeliveries
@@ -1551,6 +1884,9 @@ export function Admin() {
   );
 
   const totalTripsCount = todasViagens.length;
+  const editingTaskHasInactiveVehicle =
+    Boolean(editingTask?.vehicle) &&
+    !activeVehicles.some((v) => v.id === editingTask?.vehicle?.id);
 
   return (
     <div className="flex flex-col xl:flex-row gap-5 pb-10 min-h-full">
@@ -1566,13 +1902,68 @@ export function Admin() {
                 setActiveTableTab("DELIVERIES");
                 window.scrollTo({ top: 0, behavior: "smooth" });
               }}
-              className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold bg-blue-50 text-[#1A4B9F] whitespace-nowrap transition-colors"
+              className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
+                activeTableTab !== "TASKS"
+                  ? "bg-blue-50 text-[#1A4B9F]"
+                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+              }`}
             >
               <span className="flex items-center gap-2.5">
                 <LayoutGrid size={16} /> Visão geral
               </span>
-              <span className="text-[11px] font-bold bg-white/80 text-[#1A4B9F] px-2 py-0.5 rounded-full">
+              <span
+                className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                  activeTableTab !== "TASKS"
+                    ? "bg-white/80 text-[#1A4B9F]"
+                    : "bg-slate-100 text-slate-500"
+                }`}
+              >
                 {data.metrics.totalToday}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTableTab("TASKS");
+                void fetchTasks();
+                tableSectionRef.current?.scrollIntoView({
+                  behavior: "smooth",
+                  block: "start",
+                });
+              }}
+              className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
+                activeTableTab === "TASKS"
+                  ? "bg-blue-50 text-[#1A4B9F]"
+                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <ClipboardList
+                  size={16}
+                  className={
+                    activeTableTab === "TASKS"
+                      ? "text-[#1A4B9F]"
+                      : "text-slate-400"
+                  }
+                />
+                Tarefas
+              </span>
+              <span className="flex items-center gap-1">
+                {priorityOpenTasksCount > 0 && (
+                  <span
+                    className="w-2 h-2 rounded-full bg-red-500"
+                    title={`${priorityOpenTasksCount} prioridade(s)`}
+                  />
+                )}
+                <span
+                  className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                    activeTableTab === "TASKS"
+                      ? "bg-white/80 text-[#1A4B9F]"
+                      : "bg-slate-100 text-slate-500"
+                  }`}
+                >
+                  {openTasksCount}
+                </span>
               </span>
             </button>
             <button
@@ -2149,11 +2540,11 @@ export function Admin() {
           className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden flex flex-col"
         >
           <div className="px-4 sm:px-5 pt-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-6">
+            <div className="flex items-center gap-5 sm:gap-6 overflow-x-auto">
               <button
                 type="button"
                 onClick={() => setActiveTableTab("DELIVERIES")}
-                className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-2 ${
+                className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap ${
                   activeTableTab === "DELIVERIES"
                     ? "border-[#1A4B9F] text-[#1A4B9F]"
                     : "border-transparent text-slate-500 hover:text-slate-800"
@@ -2167,7 +2558,7 @@ export function Admin() {
               <button
                 type="button"
                 onClick={() => setActiveTableTab("TRIPS")}
-                className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-2 ${
+                className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap ${
                   activeTableTab === "TRIPS"
                     ? "border-[#1A4B9F] text-[#1A4B9F]"
                     : "border-transparent text-slate-500 hover:text-slate-800"
@@ -2177,6 +2568,25 @@ export function Admin() {
                 <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
                   {totalTripsCount}
                 </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTableTab("TASKS")}
+                className={`pb-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap ${
+                  activeTableTab === "TASKS"
+                    ? "border-[#1A4B9F] text-[#1A4B9F]"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                Tarefas
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                  {openTasksCount}
+                </span>
+                {priorityOpenTasksCount > 0 && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200">
+                    {priorityOpenTasksCount} prioridade
+                  </span>
+                )}
               </button>
             </div>
 
@@ -2222,7 +2632,7 @@ export function Admin() {
                   <Download size={15} />
                 </button>
               </div>
-            ) : (
+            ) : activeTableTab === "TRIPS" ? (
               <div className="flex items-center gap-2 pb-3">
                 <select
                   value={tripDriver}
@@ -2236,6 +2646,42 @@ export function Admin() {
                     </option>
                   ))}
                 </select>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 pb-3 flex-wrap">
+                <div className="relative flex-1 sm:w-56">
+                  <Search
+                    size={14}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                  />
+                  <input
+                    type="text"
+                    value={taskSearch}
+                    onChange={(e) => setTaskSearch(e.target.value)}
+                    placeholder="Buscar tarefa, local ou motorista..."
+                    className="w-full border border-slate-200 rounded-xl py-2 pl-8 pr-3 text-xs text-slate-700 outline-none focus:border-[#1A4B9F] bg-slate-50/50 focus:bg-white transition-colors"
+                  />
+                </div>
+                <select
+                  value={taskDriverFilter}
+                  onChange={(e) => setTaskDriverFilter(e.target.value)}
+                  className="border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-700 bg-white outline-none focus:border-[#1A4B9F]"
+                >
+                  <option value="ALL">Todos os motoristas</option>
+                  <option value="NONE">Sem motorista</option>
+                  {data.drivers.map((driver) => (
+                    <option key={driver.id} value={driver.id}>
+                      {driver.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={openNewTaskModal}
+                  className="inline-flex items-center gap-1.5 bg-[#1A4B9F] hover:bg-blue-800 text-white text-xs font-semibold px-3.5 py-2 rounded-xl transition-colors"
+                >
+                  <Plus size={14} /> Nova tarefa
+                </button>
               </div>
             )}
           </div>
@@ -2727,7 +3173,7 @@ export function Admin() {
                 </div>
               </div>
             </>
-          ) : (
+          ) : activeTableTab === "TRIPS" ? (
             <div className="p-5">
               {Object.keys(viagensAgrupadas).length === 0 ? (
                 <p className="text-sm text-slate-400 text-center py-8">
@@ -2899,9 +3345,527 @@ export function Admin() {
                 </div>
               )}
             </div>
+          ) : (
+            <>
+              <div className="px-4 sm:px-5 py-3 border-b border-slate-100 flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-1.5 overflow-x-auto flex-nowrap sm:flex-wrap pb-1 sm:pb-0 max-w-full">
+                  {(
+                    [
+                      { key: "ALL", label: "Todas", count: taskCounts.ALL },
+                      ...(taskCounts.PRIORITY > 0
+                        ? [
+                            {
+                              key: "PRIORITY" as const,
+                              label: "Prioridade",
+                              count: taskCounts.PRIORITY,
+                            },
+                          ]
+                        : []),
+                      {
+                        key: "IN_PROGRESS",
+                        label: "Em andamento",
+                        count: taskCounts.IN_PROGRESS,
+                      },
+                      {
+                        key: "PENDING",
+                        label: "Pendentes",
+                        count: taskCounts.PENDING,
+                      },
+                      {
+                        key: "COMPLETED",
+                        label: "Concluídas",
+                        count: taskCounts.COMPLETED,
+                      },
+                      ...(taskCounts.CANCELED > 0
+                        ? [
+                            {
+                              key: "CANCELED" as const,
+                              label: "Canceladas",
+                              count: taskCounts.CANCELED,
+                            },
+                          ]
+                        : []),
+                    ] as Array<{
+                      key: TaskQuickFilter;
+                      label: string;
+                      count: number;
+                    }>
+                  ).map((pill) => (
+                    <button
+                      key={pill.key}
+                      type="button"
+                      onClick={() => setTaskStatusFilter(pill.key)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                        taskStatusFilter === pill.key
+                          ? pill.key === "PRIORITY"
+                            ? "bg-red-600 text-white"
+                            : "bg-slate-900 text-white"
+                          : pill.key === "PRIORITY"
+                            ? "text-red-700 bg-red-50 hover:bg-red-100"
+                            : "text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      <span>{pill.label}</span>
+                      <span
+                        className={`text-[11px] ${
+                          taskStatusFilter === pill.key
+                            ? "text-white/80"
+                            : pill.key === "PRIORITY"
+                              ? "text-red-600"
+                              : "text-slate-400"
+                        }`}
+                      >
+                        {pill.count}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                {(taskSearch.trim() !== "" ||
+                  taskDriverFilter !== "ALL" ||
+                  taskStatusFilter !== "ALL") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTaskSearch("");
+                      setTaskDriverFilter("ALL");
+                      setTaskStatusFilter("ALL");
+                    }}
+                    className="text-xs font-semibold text-[#1A4B9F] hover:underline"
+                  >
+                    Limpar filtros
+                  </button>
+                )}
+              </div>
+
+              <div className="overflow-x-auto w-full">
+                <table className="w-full min-w-[780px] text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      <th className="py-3 pl-5 pr-3">Tarefa / Local</th>
+                      <th className="py-3 px-3">Motorista / Veículo</th>
+                      <th className="py-3 px-3">Status</th>
+                      <th className="py-3 px-3">Horários</th>
+                      <th className="py-3 pl-3 pr-5 text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {filteredTasks.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={5}
+                          className="py-12 text-center text-sm text-slate-400"
+                        >
+                          Nenhuma tarefa encontrada.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredTasks.map((task) => {
+                        const isClosed =
+                          task.status === "COMPLETED" ||
+                          task.status === "CANCELED";
+                        const isPriority = Boolean(task.priority);
+                        const statusMeta = getTaskStatusMeta(task);
+                        const isBusy = taskBusyId === task.id;
+
+                        return (
+                          <tr
+                            key={task.id}
+                            className={`transition-colors ${
+                              isClosed
+                                ? "bg-slate-50/50 text-slate-500"
+                                : isPriority
+                                  ? "bg-red-50/30 hover:bg-red-50/50"
+                                  : "hover:bg-slate-50/80"
+                            }`}
+                          >
+                            <td className="py-3.5 pl-5 pr-3 max-w-[340px]">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {isPriority && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-red-600 text-white tracking-wide">
+                                    <AlertTriangle size={10} /> PRIORIDADE
+                                  </span>
+                                )}
+                                <span
+                                  className={`font-semibold text-sm ${
+                                    isClosed
+                                      ? "text-slate-500"
+                                      : "text-slate-800"
+                                  }`}
+                                >
+                                  {task.title}
+                                </span>
+                                {showMarketTags && (
+                                  <MarketBadge name={task.market?.name} />
+                                )}
+                              </div>
+                              {task.location && (
+                                <p className="text-xs text-slate-500 flex items-center gap-1 mt-1 truncate">
+                                  <MapPin
+                                    size={11}
+                                    className="text-[#E53E3E] shrink-0"
+                                  />
+                                  <span className="truncate">
+                                    {task.location}
+                                  </span>
+                                </p>
+                              )}
+                              {task.description && (
+                                <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                                  {task.description}
+                                </p>
+                              )}
+                            </td>
+
+                            <td className="py-3.5 px-3 whitespace-nowrap">
+                              {task.driver ? (
+                                <div>
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      className={`w-6 h-6 rounded-full text-[10px] font-bold text-white flex items-center justify-center shrink-0 ${getAvatarColor(task.driver.name)}`}
+                                    >
+                                      {getInitials(task.driver.name)}
+                                    </span>
+                                    <span className="text-xs font-semibold text-slate-700 capitalize">
+                                      {task.driver.name}
+                                    </span>
+                                  </div>
+                                  {task.vehicle && (
+                                    <span className="text-[10px] text-slate-400 pl-8 block mt-0.5">
+                                      {task.vehicle.name} · {task.vehicle.plate}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <div>
+                                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700">
+                                    <UserX size={13} /> Sem motorista
+                                  </span>
+                                  {task.vehicle && (
+                                    <span className="text-[10px] text-slate-400 block mt-0.5">
+                                      {task.vehicle.name} · {task.vehicle.plate}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+
+                            <td className="py-3.5 px-3 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full border ${statusMeta.badge}`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${statusMeta.dot}`}
+                                />
+                                {statusMeta.label}
+                              </span>
+                            </td>
+
+                            <td className="py-3.5 px-3 whitespace-nowrap text-xs text-slate-600">
+                              <p className="font-medium">
+                                Criada às{" "}
+                                {formatTimeWithDate(task.createdAt, now)}
+                              </p>
+                              {task.finishedAt ? (
+                                <p className="text-[11px] text-emerald-600 mt-0.5">
+                                  Fim às {formatTime(task.finishedAt)}
+                                </p>
+                              ) : task.startedAt ? (
+                                <p className="text-[11px] text-[#1A4B9F] mt-0.5">
+                                  Início às {formatTime(task.startedAt)}
+                                </p>
+                              ) : task.canceledAt ? (
+                                <p className="text-[11px] text-red-600 mt-0.5">
+                                  Cancelada às {formatTime(task.canceledAt)}
+                                </p>
+                              ) : null}
+                            </td>
+
+                            <td className="py-3.5 pl-3 pr-5 text-right whitespace-nowrap">
+                              {!isClosed ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => openEditTaskModal(task)}
+                                    title="Editar tarefa"
+                                    className="p-2 rounded-lg text-slate-400 hover:text-[#1A4B9F] hover:bg-blue-50 transition-colors disabled:opacity-40"
+                                  >
+                                    <Pencil size={15} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleFinishTask(task)}
+                                    title="Concluir tarefa"
+                                    className="p-2 rounded-lg text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 transition-colors disabled:opacity-40"
+                                  >
+                                    <CheckCircle2 size={15} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleCancelTask(task)}
+                                    title="Cancelar tarefa"
+                                    className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors disabled:opacity-40"
+                                  >
+                                    <Ban size={15} />
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">
+                                  —
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="px-4 sm:px-5 py-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-500">
+                <span>
+                  Mostrando {filteredTasks.length}{" "}
+                  {filteredTasks.length === 1 ? "tarefa" : "tarefas"}
+                </span>
+                <span>
+                  {openTasksCount} em aberto
+                  {priorityOpenTasksCount > 0
+                    ? ` · ${priorityOpenTasksCount} prioridade`
+                    : ""}
+                </span>
+              </div>
+            </>
           )}
         </div>
       </div>
+
+      {showTaskModal && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[92dvh]">
+            <div className="bg-[#1A4B9F] text-white p-4 flex justify-between items-center shrink-0">
+              <h3 className="font-bold flex items-center gap-2 text-sm">
+                <ClipboardList size={18} />
+                {editingTask
+                  ? `Editar tarefa #${editingTask.id.substring(0, 5)}`
+                  : "Nova tarefa"}
+              </h3>
+              <button
+                type="button"
+                onClick={closeTaskModal}
+                className="text-blue-200 hover:text-white p-1"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveTask}
+              className="p-5 space-y-4 overflow-y-auto"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  setTaskForm((prev) => ({ ...prev, priority: !prev.priority }))
+                }
+                className={`w-full flex items-center gap-3 text-left p-3 rounded-xl border-2 transition-colors ${
+                  taskForm.priority
+                    ? "bg-red-50 border-red-500"
+                    : "bg-white border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                <AlertTriangle
+                  size={18}
+                  className={
+                    taskForm.priority ? "text-red-600" : "text-slate-400"
+                  }
+                />
+                <span className="flex-1">
+                  <span
+                    className={`block text-xs font-extrabold ${
+                      taskForm.priority ? "text-red-700" : "text-slate-700"
+                    }`}
+                  >
+                    {taskForm.priority
+                      ? "TAREFA COM PRIORIDADE"
+                      : "Marcar como prioridade?"}
+                  </span>
+                  <span className="block text-[11px] text-slate-500">
+                    Aparece no topo das listas do admin, caixa e motorista.
+                  </span>
+                </span>
+                <span
+                  className={`w-9 h-5 rounded-full flex items-center px-0.5 transition-colors shrink-0 ${
+                    taskForm.priority
+                      ? "bg-red-600 justify-end"
+                      : "bg-slate-300 justify-start"
+                  }`}
+                >
+                  <span className="w-4 h-4 bg-white rounded-full shadow" />
+                </span>
+              </button>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  O que precisa ser feito *
+                </label>
+                <input
+                  required
+                  type="text"
+                  value={taskForm.title}
+                  onChange={(e) =>
+                    setTaskForm((prev) => ({ ...prev, title: e.target.value }))
+                  }
+                  placeholder="Ex: Buscar galão de água, abastecer veículo..."
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Local / Destino (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={taskForm.location}
+                  onChange={(e) =>
+                    setTaskForm((prev) => ({
+                      ...prev,
+                      location: e.target.value,
+                    }))
+                  }
+                  placeholder="Ex: Distribuidora, Posto Centro..."
+                  className="w-full border border-slate-300 rounded-lg p-2.5 outline-none focus:border-[#1A4B9F] text-sm"
+                />
+              </div>
+
+              {!editingTask && activeMarkets.length > 1 && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Mercado *
+                  </label>
+                  <select
+                    required
+                    value={taskForm.marketId}
+                    onChange={(e) =>
+                      setTaskForm((prev) => ({
+                        ...prev,
+                        marketId: e.target.value,
+                      }))
+                    }
+                    className="w-full border border-slate-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-sm"
+                  >
+                    <option value="" disabled>
+                      Selecione o mercado
+                    </option>
+                    {activeMarkets.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Motorista (opcional)
+                  </label>
+                  <select
+                    value={taskForm.driverId}
+                    onChange={(e) =>
+                      setTaskForm((prev) => ({
+                        ...prev,
+                        driverId: e.target.value,
+                      }))
+                    }
+                    className="w-full border border-slate-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-sm"
+                  >
+                    <option value="">Sem motorista</option>
+                    {data.drivers.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Veículo (opcional)
+                  </label>
+                  <select
+                    value={taskForm.vehicleId}
+                    onChange={(e) =>
+                      setTaskForm((prev) => ({
+                        ...prev,
+                        vehicleId: e.target.value,
+                      }))
+                    }
+                    className="w-full border border-slate-300 rounded-lg p-2.5 bg-white outline-none focus:border-[#1A4B9F] text-sm"
+                  >
+                    <option value="">Sem veículo</option>
+                    {editingTaskHasInactiveVehicle && editingTask?.vehicle && (
+                      <option value={editingTask.vehicle.id} disabled>
+                        {editingTask.vehicle.name} · {editingTask.vehicle.plate}{" "}
+                        (desativado)
+                      </option>
+                    )}
+                    {activeVehicles.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name} · {v.plate}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Detalhes (opcional)
+                </label>
+                <textarea
+                  value={taskForm.description}
+                  onChange={(e) =>
+                    setTaskForm((prev) => ({
+                      ...prev,
+                      description: e.target.value,
+                    }))
+                  }
+                  placeholder="Observações extras para o motorista..."
+                  className="w-full border border-slate-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#1A4B9F] resize-none h-20"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={closeTaskModal}
+                  disabled={savingTask}
+                  className="px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingTask}
+                  className="flex-1 bg-[#1A4B9F] text-white font-bold text-xs py-2.5 rounded-xl shadow-xs hover:bg-blue-800 transition-colors disabled:opacity-50"
+                >
+                  {savingTask
+                    ? "Salvando..."
+                    : editingTask
+                      ? "Salvar alterações"
+                      : "Cadastrar tarefa"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       <AdminModals
         markets={markets}
